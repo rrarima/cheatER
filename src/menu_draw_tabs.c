@@ -15,6 +15,7 @@
 #include "menu.h"
 #include "menu_draw.h"
 #include "mips.h"
+#include "pointer.h"
 #include "search.h"
 
 
@@ -87,7 +88,7 @@ void menu_draw_searcher_tab(void) {
     unsigned int scounter;
 
     counter = 0;
-    while (counter < (3 + ((!cheat_search) * 2))) {
+    while (counter < (4 + (!cheat_search))) {
         //Skip rows outside the visible window
         if (menu_row_hidden((int) counter, (int) cheat_selected, 12, (int) cheat_total)) {
             counter++;
@@ -128,6 +129,10 @@ void menu_draw_searcher_tab(void) {
                     pspDebugScreenPuts("  Continue to find Unknown Value\n");
                     break;
                 case 2:
+                    snprintf(buffer, sizeof(buffer), "  View Results (%u found)\n", search_result_counter);
+                    pspDebugScreenPuts(buffer);
+                    break;
+                case 3:
                     pspDebugScreenPuts("  Reset search\n");
                     break;
             }
@@ -349,20 +354,122 @@ void menu_draw_decoder_tab(void) {
     pspDebugScreenPuts("[] + Analog/Digital = Scroll; () = Cancel/Return to Game");
 }
 
-// Tab 4: Tools
+//// Tab 4: Tools (Pointer Finder). Rows 0-5 are options, rows 6+ are the pointers found.
+#define TOOLS_ROWS 6
+#define TOOLS_RESULT_HALF 6
+
 void menu_draw_tools_tab(void) {
+    unsigned int counter;
+    unsigned int origin = ptr_origin & ~UNCACHED;
+    unsigned int value = *((volatile unsigned int *) origin);
+    unsigned char is_static = pointer_is_static(origin);
+
     pspDebugScreenSetTextColor(0xFFFFFFFF);
-    pspDebugScreenPuts("\nComing Soon!");
+    pspDebugScreenPuts("[Pointer Finder]\n");
+
+    for (counter = 0; counter < TOOLS_ROWS; counter++) {
+        pspDebugScreenSetTextColor((cheat_selected == counter) ? 0xFF0000FF : 0xFFBBBBBB);
+        switch (counter) {
+            case 0:
+                snprintf(buffer, sizeof(buffer), "  Address:    0x%08X  (cheat 0x%08X)\n", origin, origin - USER_MEM_BASE);
+                pspDebugScreenPuts(buffer);
+                //Digit cursor while editing
+                if ((cheat_selected == 0) && ext_selected[3]) {
+                    unsigned int x;
+                    pspDebugScreenPuts("                ");
+                    for (x = 0; x < track_x; x++) pspDebugScreenPuts(" ");
+                    pspDebugScreenSetTextColor(0xFF0000FF);
+                    pspDebugScreenPuts("^\n");
+                }
+                break;
+            case 1:
+                snprintf(buffer, sizeof(buffer), "  Max offset: 0x%X\n", ptr_range);
+                pspDebugScreenPuts(buffer);
+                break;
+            case 2:
+                if (ptr_depth) {
+                    snprintf(buffer, sizeof(buffer), "  Scan for pointers (level %u, to 0x%08X)\n", ptr_depth + 1, ptr_target);
+                    pspDebugScreenPuts(buffer);
+                } else {
+                    pspDebugScreenPuts("  Scan for pointers\n");
+                }
+                break;
+            case 3:
+                pspDebugScreenPuts("  Re-check (after a level change, set Address to the new one)\n");
+                break;
+            case 4:
+                pspDebugScreenPuts("  Add Address as a plain cheat\n");
+                break;
+            case 5:
+                pspDebugScreenPuts("  Start over\n");
+                break;
+        }
+    }
+
+    //What we know about the address
+    snprintf(buffer, sizeof(buffer), "\n  Value now: 0x%08X (%u)\n", value, value);
+    pspDebugScreenSetTextColor(0xFFBBBBBB);
+    pspDebugScreenPuts(buffer);
+    if (is_static) {
+        pspDebugScreenSetTextColor(0xFF00FF00);
+        pspDebugScreenPuts("  STATIC: game's own memory, never moves. No pointer needed.\n");
+    } else {
+        pspDebugScreenSetTextColor(0xFF00FFFF);
+        pspDebugScreenPuts("  HEAP: made at run time, so it can move. Scan for pointers.\n");
+    }
+
+    //The pointers found
+    pspDebugScreenSetTextColor(0xFFBBBBBB);
+    pspDebugScreenPuts("--------------------------------------------------------------------");
+    if (!ptr_scanned) {
+        pspDebugScreenPuts("  No scan yet. S = static pointer (best), H = heap pointer.\n");
+    } else {
+        snprintf(buffer, sizeof(buffer), "  %u found, best %u shown. S = static (best), H = heap\n", ptr_found, ptr_count);
+        pspDebugScreenPuts(buffer);
+    }
+
+    for (counter = 0; counter < ptr_count; counter++) {
+        unsigned int row = TOOLS_ROWS + counter;
+        unsigned int at = ptr_list[counter].at;
+        unsigned int now;
+
+        if (menu_row_hidden((int) counter, (cheat_selected >= TOOLS_ROWS) ? (int) (cheat_selected - TOOLS_ROWS) : 0,
+                            TOOLS_RESULT_HALF, (int) ptr_count)) {
+            continue;
+        }
+
+        now = *((volatile unsigned int *) at);
+        if (ptr_list[counter].score & 0x80000000) {
+            pspDebugScreenSetTextColor((cheat_selected == row) ? 0xFF0000FF : 0xFFBBBBBB);
+            pspDebugScreenPuts("  H ");
+        } else {
+            pspDebugScreenSetTextColor((cheat_selected == row) ? 0xFF0000FF : 0xFF00FF00);
+            pspDebugScreenPuts("  S ");
+        }
+        snprintf(buffer, sizeof(buffer), "0x%08X (0x%08X) -> 0x%08X  +0x%X\n", at, at - USER_MEM_BASE, now,
+                 ptr_list[counter].offset);
+        pspDebugScreenPuts(buffer);
+    }
+
+    //Result of the last action
+    if (ptr_status[0]) {
+        LINE_CLEAR(32);
+        pspDebugScreenSetTextColor(0xFFFFFFFF);
+        pspDebugScreenPuts(ptr_status);
+    }
 
     //Helper
     LINE_CLEAR(33);
     pspDebugScreenSetTextColor(0xFFFF8000);
-    if (track_y == 0) {
-        pspDebugScreenPuts(">< = Edit On/Off; \\|/ /|\\ <- -> = Cycle; () = Cancel");
-    } else if (track_y == 3) {
-        pspDebugScreenPuts(">< = Select; () = Cancel");
+    if (cheat_selected == 0) {
+        pspDebugScreenPuts(ext_selected[3] ? "<- -> = Digit; \\|/ /|\\ = Change; >< = Done"
+                                           : ">< = Edit; SELECT = Copy/Paste; () = Return to Game");
+    } else if (cheat_selected == 1) {
+        pspDebugScreenPuts("<- -> = Smaller/Bigger; () = Return to Game");
+    } else if (cheat_selected < TOOLS_ROWS) {
+        pspDebugScreenPuts(">< = Select; () = Return to Game");
     } else {
-        pspDebugScreenPuts(">< = Toggle; () = Cancel");
+        pspDebugScreenPuts(">< = Add as Cheat; /\\ = Go a Level Deeper; () = Return to Game");
     }
 }
 
@@ -420,12 +527,8 @@ void menu_draw_settings_tab(void) {
                 }
                 break;
             case 7:
-                pspDebugScreenPuts("  Real Addressing in Logger? ");
-                if (track_format == UNCACHED) {
-                    pspDebugScreenPuts("True\n");
-                } else {
-                    pspDebugScreenPuts("False\n");
-                }
+                pspDebugScreenPuts("  Real Addressing in New Cheats? ");
+                pspDebugScreenPuts(cheat_real_default ? "True\n" : "False\n");
                 break;
             case 8:
                 snprintf(buffer, sizeof(buffer), "  Cheat Hz? %d/1000 seconds\n", (cheat_hz / 1000));
@@ -477,7 +580,7 @@ void menu_draw_settings_tab(void) {
             pspDebugScreenPuts("If enabled, REAL PSP hardware addresses will be used in Decoder");
             break;
         case 7:
-            pspDebugScreenPuts("If enabled, REAL PSP hardware addresses will be used in Logger");
+            pspDebugScreenPuts("New cheats are saved with real 0x08...... addresses (like PS2DIS)");
             break;
         case 8:
             LINE_CLEAR(31);

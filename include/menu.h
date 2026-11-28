@@ -75,7 +75,7 @@ extern unsigned int decode_y;
 extern unsigned int decode_c;
 extern unsigned int decode_x;
 
-// Tracker (Settings -> "Real Addressing in Logger"; Tools tab not built yet)
+// Old tracker state. The Tools tab is the Pointer Finder now (pointer.h); track_x is its address digit cursor
 extern unsigned int track_format;
 extern unsigned int track_address;
 extern unsigned int track_y;
@@ -92,8 +92,6 @@ extern unsigned char copy_menu;//0=Menu Off, 1=Menu On, Copy selected, 2=Menu On
 extern unsigned int copy_data;
 
 // Welcome screen
-extern signed char lol_direction;
-extern unsigned char lol_value;
 extern unsigned char lol_init;
 
 extern unsigned int dec_delta[10];

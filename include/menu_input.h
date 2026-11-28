@@ -18,11 +18,12 @@ void menu_input_edit_search(unsigned int pad_buttons);
 void menu_input_edit_diff_search(unsigned int pad_buttons);
 void menu_input_edit_text_search(unsigned int pad_buttons);
 
-// Tabs, tab_selected 0-5 (menu_input_tabs.c); Tools (4) has no input
+// Tabs, tab_selected 0-5 (menu_input_tabs.c)
 void menu_input_cheats_tab(void);
 void menu_input_searcher_tab(void);
 void menu_input_browser_tab(void);
 void menu_input_decoder_tab(void);
+void menu_input_tools_tab(void);
 void menu_input_settings_tab(void);
 
 #endif // CHEATER_MENU_INPUT_H

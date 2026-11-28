@@ -6,6 +6,7 @@
 #include <pspdebug.h>
 #include <psppower.h>
 #include <pspsysmem.h>
+#include <pspthreadman.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -138,6 +139,19 @@ void menu_draw_memory_columns(unsigned int address, unsigned char flags) {
     pspDebugScreenPuts(buffer);
 }
 
+// Battery percent. Reading it asks the power chip, which is slow next to drawing,
+// and every key press redraws the menu, so keep the last reading for 5 seconds.
+static int menu_battery_percent(void) {
+    static int percent = -1;
+    static unsigned int read_at = 0;
+    unsigned int now = sceKernelGetSystemTimeLow();
+    if ((percent < 0) || ((now - read_at) > 5000000)) {
+        percent = scePowerGetBatteryLifePercent();
+        read_at = now;
+    }
+    return percent;
+}
+
 // Game ID, battery, title and cheat ON/OFF status
 void menu_draw_header(void) {
     //Draw the menu
@@ -151,7 +165,7 @@ void menu_draw_header(void) {
     snprintf(buffer, sizeof(buffer), "Battery: ");
     pspDebugScreenPuts(buffer);
     pspDebugScreenSetTextColor(0x0000FF00);
-    snprintf(buffer, sizeof(buffer), "%02d%%", scePowerGetBatteryLifePercent());
+    snprintf(buffer, sizeof(buffer), "%02d%%", menu_battery_percent());
     pspDebugScreenPuts(buffer);
 
     pspDebugScreenSetXY(0, 0);
@@ -179,6 +193,9 @@ void menu_draw_welcome(void) {
     pspDebugScreenSetTextColor(0xFF00FF00);
     pspDebugScreenPuts(
             "HINTs:\n - To take a screenshot, press DOWN + SQUARE\n\n - Some cheats need the Settings->Cheat Hz option to be set to 15/1000\n   This is for cheats that overwrite a changing value\n\n");
+    pspDebugScreenSetXY(0, 26);
+    pspDebugScreenSetTextColor(0xFF00FFFF);
+    pspDebugScreenPuts("                        Press [START] to Continue");
     pspDebugScreenSetTextColor(0xFFFFFFFF);
 }
 

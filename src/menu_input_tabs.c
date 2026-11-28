@@ -22,6 +22,7 @@
 #include "menu_draw.h"
 #include "menu_input.h"
 #include "plugin.h"
+#include "pointer.h"
 #include "search.h"
 #include "usb.h"
 
@@ -121,15 +122,15 @@ void menu_input_searcher_tab(void) {
         if (cheat_selected > 0) {
             cheat_selected--;
         } else if (cheat_selected == 0) {
-            cheat_selected = (2 + ((!cheat_search) * 2));
+            cheat_selected = (3 + (!cheat_search));
         }
         menu_draw();
         if (cheat_button_age_y < 12) cheat_button_age_y++;
         menu_key_delay(150000 - (10000 * cheat_button_age_y));
     } else if (pad.Buttons & PSP_CTRL_DOWN) {
-        if (cheat_selected < (2 + ((!cheat_search) * 2))) {
+        if (cheat_selected < (3 + (!cheat_search))) {
             cheat_selected++;
-        } else if (cheat_selected == (2 + ((!cheat_search) * 2))) {
+        } else if (cheat_selected == (3 + (!cheat_search))) {
             cheat_selected = 0;
         }
         menu_draw();
@@ -219,6 +220,15 @@ void menu_input_searcher_tab(void) {
                 ext_opt = 0;
                 menu_draw();
             } else if (cheat_selected == 2) {
+                //View Results: open the screen of the last step's kind, cursor on the first result
+                menu_clear_screen();
+                ext_selected[0] = ext_selected[1] = ext_selected[2] = ext_selected[3] = 0;
+                if (search_no && search_window_count) ext_selected[0] = 3;
+                ext_menu = (search_no && (search_history[1].std_val != SEARCH_MODE_EXACT)) ? EXT_DIFF_SEARCH
+                                                                                            : EXT_SEARCH;
+                ext_opt = 0;
+                menu_draw();
+            } else if (cheat_selected == 3) {
                 sceIoRemove("ms0:/search.ram");
 
                 while (search_max > 0) {
@@ -636,6 +646,153 @@ void menu_input_decoder_tab(void) {
     }
 }
 
+// Tab 4: Tools (Pointer Finder). Rows 0-5 are options, rows 6+ are the pointers found.
+#define TOOLS_ROWS 6
+
+static const unsigned int tools_ranges[] = {0x100, 0x400, 0x1000, 0x4000, 0x10000, 0x40000};
+#define TOOLS_RANGE_COUNT (sizeof(tools_ranges) / sizeof(tools_ranges[0]))
+
+// Repeat delay for a held direction, getting faster the longer it's held
+static void menu_tools_repeat(unsigned char *age) {
+    if (*age < 12) (*age)++;
+    menu_key_delay(150000 - (10000 * (*age)));
+}
+
+static void menu_tools_scan_done(int finished) {
+    if (!finished) {
+        snprintf(ptr_status, sizeof(ptr_status), "Scan aborted: %u found so far", ptr_found);
+    } else if (ptr_count == 0) {
+        snprintf(ptr_status, sizeof(ptr_status), "No pointers found. Try a bigger Max offset");
+    } else {
+        snprintf(ptr_status, sizeof(ptr_status), "%u pointers found. Change level, then Re-check", ptr_found);
+    }
+    cheat_selected = ptr_count ? TOOLS_ROWS : 2;
+}
+
+void menu_input_tools_tab(void) {
+    unsigned int rows = TOOLS_ROWS + ptr_count;
+    unsigned int i;
+
+    if (pad.Buttons & PSP_CTRL_SELECT) {
+        copy_menu = 1;
+        menu_draw();
+        menu_key_delay(150000);
+        return;
+    }
+
+    //Editing the address, one hex digit at a time
+    if (ext_selected[3]) {
+        if (pad.Buttons & PSP_CTRL_CROSS) {
+            ext_selected[3] = 0;
+            menu_draw();
+            menu_key_delay(150000);
+        } else if (pad.Buttons & PSP_CTRL_LEFT) {
+            if (track_x > 0) track_x--;
+            menu_draw();
+            menu_tools_repeat(&cheat_button_age_x);
+        } else if (pad.Buttons & PSP_CTRL_RIGHT) {
+            if (track_x < 7) track_x++;
+            menu_draw();
+            menu_tools_repeat(&cheat_button_age_x);
+        } else if (pad.Buttons & (PSP_CTRL_UP | PSP_CTRL_DOWN)) {
+            //The last digit steps by 4, so the address stays word aligned
+            unsigned int step = (track_x == 7) ? 4 : (1u << (4 * (7 - track_x)));
+            unsigned int origin = ptr_origin & ~UNCACHED;
+            if (pad.Buttons & PSP_CTRL_UP) {
+                origin = ((USER_MEM_END - 4 - origin) < step) ? (USER_MEM_END - 4) : (origin + step);
+            } else {
+                origin = ((origin - USER_MEM_START) < step) ? USER_MEM_START : (origin - step);
+            }
+            ptr_origin = origin & ~3u;
+            if (!ptr_depth) ptr_target = ptr_origin;
+            menu_draw();
+            menu_tools_repeat(&cheat_button_age_y);
+        } else {
+            cheat_button_age_x = 0;
+            cheat_button_age_y = 0;
+        }
+        return;
+    }
+
+    //Move the cursor
+    if (pad.Buttons & PSP_CTRL_UP) {
+        cheat_selected = (cheat_selected > 0) ? (cheat_selected - 1) : (rows - 1);
+        menu_draw();
+        menu_tools_repeat(&cheat_button_age_y);
+    } else if (pad.Buttons & PSP_CTRL_DOWN) {
+        cheat_selected = (cheat_selected < (rows - 1)) ? (cheat_selected + 1) : 0;
+        menu_draw();
+        menu_tools_repeat(&cheat_button_age_y);
+    } else {
+        cheat_button_age_y = 0;
+    }
+
+    //Max offset
+    if ((cheat_selected == 1) && (pad.Buttons & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT))) {
+        for (i = 0; (i < TOOLS_RANGE_COUNT - 1) && (tools_ranges[i] < ptr_range); i++) {}
+        if ((pad.Buttons & PSP_CTRL_LEFT) && (i > 0)) i--;
+        if ((pad.Buttons & PSP_CTRL_RIGHT) && (i < TOOLS_RANGE_COUNT - 1)) i++;
+        ptr_range = tools_ranges[i];
+        menu_draw();
+        menu_key_delay(150000);
+    }
+
+    if (pad.Buttons & PSP_CTRL_CROSS) {
+        ptr_status[0] = 0;
+        if (cheat_selected == 0) {
+            ext_selected[3] = 1;
+        } else if (cheat_selected == 2) {
+            menu_draw();
+            menu_tools_scan_done(pointer_scan());
+        } else if (cheat_selected == 3) {
+            if (!ptr_scanned) {
+                snprintf(ptr_status, sizeof(ptr_status), "Scan for pointers first");
+            } else {
+                pointer_recheck();
+                snprintf(ptr_status, sizeof(ptr_status), "%u pointers still lead to 0x%08X", ptr_count,
+                         ptr_origin & ~UNCACHED);
+            }
+        } else if (cheat_selected == 4) {
+            unsigned int before = cheat_total;
+            unsigned int origin = ptr_origin & ~UNCACHED;
+            cheat_new(4, origin - USER_MEM_BASE, *((volatile unsigned int *) origin));
+            snprintf(ptr_status, sizeof(ptr_status), (cheat_total > before) ? "Added '%s' to the Cheats List"
+                                                                             : "No room for more cheats",
+                     (cheat_total > before) ? (char *) cheat[cheat_total - 1].name : "");
+        } else if (cheat_selected == 5) {
+            pointer_reset();
+            snprintf(ptr_status, sizeof(ptr_status), "Cleared. Back to level 1");
+        } else {
+            //A pointer row: add it as a cheat
+            if (pointer_add_cheat(cheat_selected - TOOLS_ROWS)) {
+                snprintf(ptr_status, sizeof(ptr_status), "Added '%s' to the Cheats List",
+                         (char *) cheat[cheat_total - 1].name);
+            } else {
+                snprintf(ptr_status, sizeof(ptr_status), "No room for more cheats");
+            }
+        }
+        menu_draw();
+        menu_key_delay(150000);
+    } else if ((pad.Buttons & PSP_CTRL_TRIANGLE) && (cheat_selected >= TOOLS_ROWS)) {
+        //Find what points at this pointer (one more level)
+        ptr_status[0] = 0;
+        if (ptr_depth >= PTR_DEPTH) {
+            snprintf(ptr_status, sizeof(ptr_status), "Already %u levels deep, that's the most", PTR_DEPTH + 1);
+        } else if (!(ptr_list[cheat_selected - TOOLS_ROWS].score & 0x80000000)) {
+            snprintf(ptr_status, sizeof(ptr_status), "This one is static already. X adds it as a cheat");
+        } else {
+            menu_draw();
+            menu_tools_scan_done(pointer_deeper(cheat_selected - TOOLS_ROWS));
+        }
+        menu_draw();
+        menu_key_delay(150000);
+    }
+
+    //The list can shrink after a re-check
+    rows = TOOLS_ROWS + ptr_count;
+    if (cheat_selected >= rows) cheat_selected = rows - 1;
+}
+
 // Tab 5: Settings
 void menu_input_settings_tab(void) {
     int fd;
@@ -721,29 +878,30 @@ void menu_input_settings_tab(void) {
             if (fd > 0) {
                 counter = 0;
                 while (counter < cheat_total) {
+                    CheatPtr p;
                     scounter = cheat[counter].block;
-                    cheat_dma = 0;
+                    cheat_ptr_start(&p);
                     while (scounter < cheat[counter].block + cheat[counter].len) {
+                        //Same walk as turning a cheat on, but every read comes from the dump file
                         if (block[scounter].flags & FLAG_DMA) {
-                            if (block[scounter].hak_val != 0xFFFFFFFF) {
-                                sceIoLseek(fd, block[scounter].hak_val, SEEK_SET);
-                                sceIoRead(fd, &cheat_dma, sizeof(unsigned int));
-                                block[scounter].std_val = cheat_dma;
-                            } else {
-                                cheat_dma = 0;
-                            }
+                            cheat_ptr_line(&p, &block[scounter], fd);
                         } else {
-                            sceIoLseek(fd, (cheat_dma + block[scounter].address) - USER_MEM_BASE, SEEK_SET);
-                            switch (block[scounter].flags & FLAG_DWORD) {
-                                case FLAG_DWORD:
-                                    sceIoRead(fd, &block[scounter].std_val, sizeof(unsigned int));
-                                    break;
-                                case FLAG_WORD:
-                                    sceIoRead(fd, &block[scounter].std_val, sizeof(unsigned short));
-                                    break;
-                                case FLAG_BYTE:
-                                    sceIoRead(fd, &block[scounter].std_val, sizeof(unsigned char));
-                                    break;
+                            unsigned int address = cheat_line_address(&p, &block[scounter]);
+                            if (address) {
+                                sceIoLseek(fd, address - USER_MEM_BASE, SEEK_SET);
+                                switch (block[scounter].flags & FLAG_DWORD) {
+                                    case FLAG_DWORD:
+                                        sceIoRead(fd, &block[scounter].std_val, sizeof(unsigned int));
+                                        break;
+                                    case FLAG_WORD:
+                                        block[scounter].std_val = 0;
+                                        sceIoRead(fd, &block[scounter].std_val, sizeof(unsigned short));
+                                        break;
+                                    case FLAG_BYTE:
+                                        block[scounter].std_val = 0;
+                                        sceIoRead(fd, &block[scounter].std_val, sizeof(unsigned char));
+                                        break;
+                                }
                             }
                         }
 
@@ -809,11 +967,7 @@ void menu_input_settings_tab(void) {
             decode_format = (decode_format == USER_MEM_UNCACHED) ? UNCACHED : USER_MEM_UNCACHED;
             menu_draw();
         } else if (cheat_selected == 7) {
-            if (track_format == USER_MEM_UNCACHED) {
-                track_format = UNCACHED;
-            } else {
-                track_format = USER_MEM_UNCACHED;
-            }
+            cheat_real_default = !cheat_real_default;
             menu_draw();
         } else if (cheat_selected == 9) {
             cheat_save();

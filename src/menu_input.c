@@ -13,6 +13,7 @@
 #include "menu.h"
 #include "menu_draw.h"
 #include "menu_input.h"
+#include "pointer.h"
 #include "search.h"
 
 
@@ -69,8 +70,7 @@ void menu_input_copy_menu(unsigned int pad_buttons) {
                     copy_data = decode_address + (decode_y * 4);
                     copy_data -= UNCACHED;
                 } else if (tab_selected == TAB_TOOLS) {
-                    copy_data = track_address;
-                    copy_data -= UNCACHED;
+                    copy_data = ptr_origin;
                 }
             }
             copy_data &= 0xFFFFFFFC;
@@ -96,7 +96,8 @@ void menu_input_copy_menu(unsigned int pad_buttons) {
                         decode_address = 0x49FFFFA8;
                     }
                 } else if (tab_selected == TAB_TOOLS) {
-                    track_address = copy_data + UNCACHED;
+                    ptr_origin = copy_data;
+                    if (!ptr_depth) ptr_target = ptr_origin;
                 }
             }
         }
@@ -217,17 +218,9 @@ void menu_input(void) {
                     continue;
                 }
 
-                pspDebugScreenSetXY(0, 26);
-                unsigned int red = 255;
-                unsigned int green = 0;
-                unsigned int blue = 0;
-                unsigned int color = 0xFF000000 | (red << lol_value) | (green << lol_value) | blue << lol_value | lol_value;
-                pspDebugScreenSetTextColor(color);
-                pspDebugScreenPuts("                        Press [START] to Continue");
-                lol_value += lol_direction;
-                lol_direction = lol_value % 255 == 0 ? -lol_direction : lol_direction;
-
-                sceKernelDelayThread(20000);
+                //The prompt is part of the welcome screen, so there's nothing to redraw while waiting
+                if (!cheat_pause) menu_present();
+                sceKernelDelayThread(cheat_pause ? 20000 : 15625);
                 continue;
             }
 
@@ -246,7 +239,8 @@ void menu_input(void) {
                     menu_input_decoder_tab();
                     break;
                 case TAB_TOOLS:
-                    continue;
+                    menu_input_tools_tab();
+                    break;
 
                 case TAB_SETTINGS:
                     menu_input_settings_tab();
@@ -257,7 +251,8 @@ void menu_input(void) {
         //While the game keeps running it can draw over the menu, so repaint it
         if (!cheat_pause) menu_present();
 
-        //Stop the game from freezing up
-        if (!cheat_pause) sceKernelDelayThread(15625);
+        //Stop the game from freezing up. When it's paused, still sleep a little:
+        //polling the buttons non-stop only burns battery.
+        sceKernelDelayThread(cheat_pause ? 5000 : 15625);
     }
 }

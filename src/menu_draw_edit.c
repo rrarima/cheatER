@@ -13,8 +13,24 @@
 #include "float_format.h"
 #include "menu.h"
 #include "menu_draw.h"
+#include "pointer.h"
 #include "search.h"
 
+
+// A search result's address, in its row colour. An S in front means the address is in the
+// game's own memory (static), so a code for it works every boot without a pointer.
+static void menu_draw_result_address(unsigned int address, int selected) {
+    unsigned int colour = selected ? 0xFF8080BB : 0xFFBBBBBB;
+    if (pointer_is_static(address)) {
+        pspDebugScreenSetTextColor(0xFF00FF00);
+        pspDebugScreenPuts("S ");
+    } else {
+        pspDebugScreenPuts("  ");
+    }
+    pspDebugScreenSetTextColor(colour);
+    snprintf(buffer, sizeof(buffer), "0x%08lX  ", (address - USER_MEM_UNCACHED));
+    pspDebugScreenPuts(buffer);
+}
 
 // Sub-menu 1: editing the selected cheat's address/value lines
 void menu_draw_edit_cheat(void) {
@@ -54,7 +70,9 @@ void menu_draw_edit_cheat(void) {
         if (block[counter].flags & FLAG_DMA) {
             pspDebugScreenPuts("  0xFFFFFFFF  ");
         } else {
-            snprintf(buffer, sizeof(buffer), "  0x%08lX  ", block[counter].address - USER_MEM_BASE);
+            //Show the address the way the cheat file has it: real (0x08......) or cheat format
+            snprintf(buffer, sizeof(buffer), "  0x%08lX  ",
+                     (block[counter].flags & FLAG_REAL) ? block[counter].address : block[counter].address - USER_MEM_BASE);
             pspDebugScreenPuts(buffer);
         }
 
@@ -191,16 +209,7 @@ void menu_draw_edit_search(void) {
             continue;
         }
 
-        //Apply the row color
-        if (counter == (ext_selected[0] - 3)) {
-            pspDebugScreenSetTextColor(0xFF8080BB);
-        } else {
-            pspDebugScreenSetTextColor(0xFFBBBBBB);
-        }
-
-        //Print out the address
-        snprintf(buffer, sizeof(buffer), "  0x%08lX  ", (search_address[counter] - USER_MEM_UNCACHED));
-        pspDebugScreenPuts(buffer);
+        menu_draw_result_address(search_address[counter], counter == (ext_selected[0] - 3));
 
         menu_draw_memory_columns(search_address[counter], search_history[0].flags);
 
@@ -321,16 +330,7 @@ void menu_draw_edit_diff_search(void) {
             continue;
         }
 
-        //Apply the row color
-        if (counter == (ext_selected[0] - 3)) {
-            pspDebugScreenSetTextColor(0xFF8080BB);
-        } else {
-            pspDebugScreenSetTextColor(0xFFBBBBBB);
-        }
-
-        //Print out the address
-        snprintf(buffer, sizeof(buffer), "  0x%08lX  ", (search_address[counter] - USER_MEM_UNCACHED));
-        pspDebugScreenPuts(buffer);
+        menu_draw_result_address(search_address[counter], counter == (ext_selected[0] - 3));
 
         menu_draw_memory_columns(search_address[counter], search_history[0].flags);
 

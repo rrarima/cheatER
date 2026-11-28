@@ -92,6 +92,13 @@ void cheat_load(void) {
     }
 }
 
+// The address column of a line as it goes back in the file: pointer lines keep 0xFFFFFFFF,
+// and lines read as real addresses (FLAG_REAL) are written as real addresses again.
+static unsigned int cheat_file_address(Block *b) {
+    if (b->flags & FLAG_DMA) return 0xFFFFFFFF;
+    return (b->flags & FLAG_REAL) ? b->address : (b->address - USER_MEM_BASE);
+}
+
 void cheat_save() {
     unsigned char file_char = 0;
     unsigned char file_misc[3];
@@ -183,13 +190,8 @@ void cheat_save() {
                                 }
 
                                 //Write out the address
-                                if (block[scounter].flags & FLAG_DMA) {
-                                    snprintf(buffer, sizeof(buffer), "0x%08lX ", (block[scounter].address));
-                                    sceIoWrite(temp_fd, buffer, strlen(buffer));
-                                } else {
-                                    snprintf(buffer, sizeof(buffer), "0x%08lX ", (block[scounter].address - USER_MEM_BASE));
-                                    sceIoWrite(temp_fd, buffer, strlen(buffer));
-                                }
+                                snprintf(buffer, sizeof(buffer), "0x%08lX ", cheat_file_address(&block[scounter]));
+                                sceIoWrite(temp_fd, buffer, strlen(buffer));
 
                                 //Write out the value
                                 if (block[scounter].flags & FLAG_FREEZE) {
@@ -279,7 +281,7 @@ void cheat_save() {
             scounter = cheat[counter].block;
             while (scounter < (cheat[counter].block + cheat[counter].len)) {
                 //Write out the address
-                snprintf(buffer, sizeof(buffer), "0x%08lX ", (block[scounter].address - USER_MEM_BASE));
+                snprintf(buffer, sizeof(buffer), "0x%08lX ", cheat_file_address(&block[scounter]));
                 sceIoWrite(fd, buffer, strlen(buffer));
 
                 //Write out the value
@@ -405,7 +407,6 @@ void cheat_reload(void) {
 
     cheat_status = 0;
     cheat_flash = 0;
-    cheat_dma = 0;
     cheat_saved = 0;
     cheat_total = 0;
     block_total = 0;

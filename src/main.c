@@ -21,6 +21,7 @@
 #include "menu.h"
 #include "menu_draw.h"
 #include "plugin.h"
+#include "pointer.h"
 #include "screenshot.h"
 #include "search.h"
 
@@ -126,6 +127,7 @@ int main_thread() {
             //Draw menu
             if (cheat_pause) game_pause(thid);
             menu_back_buffer_open();
+            pointer_regions_refresh();//Modules can load and unload between levels
             menu_input();
             menu_back_buffer_close();
             game_resume(thid);

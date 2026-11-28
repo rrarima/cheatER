@@ -39,8 +39,6 @@ unsigned char cheat_button_age_y = 0;
 unsigned char copy_menu = 0;//0=Menu Off, 1=Menu On, Copy selected, 2=Menu On, Paste selected
 unsigned int copy_data = USER_MEM_START;
 
-signed char lol_direction = 1;
-unsigned char lol_value = 0;
 unsigned char lol_init = 1;
 
 unsigned int dec_delta[10] = {1000000000, 100000000, 10000000, 1000000, 100000, 10000, 1000, 100, 10, 1};

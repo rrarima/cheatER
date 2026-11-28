@@ -27,40 +27,27 @@ void button_callback(u32 curr, u32 last, void *arg) {
     } else if (((curr & trigger_key) == trigger_key) && (!menu_drawn)) {
         //Backup all the cheat "blocks"
         if (!cheat_saved) {
+            CheatPtr p;
             counter = 0;
             scounter = 0;
+            cheat_ptr_start(&p);
             while (counter < block_total) {
-                if (cheat[scounter].block == counter) {
-                    cheat_dma = 0;//Reset DMA on every new cheat
+                while ((scounter < cheat_total) && (cheat[scounter].block <= counter)) {
+                    cheat_ptr_start(&p);//Every cheat starts with no pointer
                     scounter++;
                 }
 
                 if (block[counter].flags & FLAG_DMA) {
-                    if (block[counter].hak_val != 0xFFFFFFFF) {
-                        cheat_dma = *((unsigned int *) (USER_MEM_BASE + (block[counter].hak_val & 0x1FFFFFF))) - USER_MEM_BASE;
-
-                        if (((cheat_dma >= 0x00004000) && (cheat_dma < 0x01800000)) ||
-                            ((cheat_dma >= 0x40004000) && (cheat_dma < 0x41800000))) {
-                            block[counter].std_val = cheat_dma;
-                        }
-                    } else {
-                        cheat_dma = 0;
-                    }
+                    cheat_ptr_line(&p, &block[counter], -1);
                 } else {
-                    address = cheat_dma + block[counter].address;
-
-                    if (((address >= USER_MEM_START) && (address < 0x0A000000)) ||
-                        ((address >= START_ADDRESS) && (address < END_ADDRESS))) {
+                    address = cheat_line_address(&p, &block[counter]);
+                    if (address) {
                         switch (block[counter].flags & FLAG_DWORD) {
                             case FLAG_DWORD:
-                                if (address % 4 == 0) {
-                                    block[counter].std_val = *((unsigned int *) (address));
-                                }
+                                block[counter].std_val = *((unsigned int *) (address));
                                 break;
                             case FLAG_WORD:
-                                if (address % 2 == 0) {
-                                    block[counter].std_val = *((unsigned short *) (address));
-                                }
+                                block[counter].std_val = *((unsigned short *) (address));
                                 break;
                             case FLAG_BYTE:
                                 block[counter].std_val = *((unsigned char *) (address));
