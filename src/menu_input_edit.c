@@ -366,15 +366,15 @@ void menu_input_edit_search(unsigned int pad_buttons) {
             switch (search_history[0].flags & FLAG_DWORD) {
                 case FLAG_DWORD:
                     cheat_new(4, search_address[ext_selected[0] - 3] - USER_MEM_UNCACHED,
-                             *((unsigned int *) (search_address[ext_selected[0] - 3])));
+                             *((unsigned int *) (search_address[ext_selected[0] - 3] & ~UNCACHED)));
                     break;
                 case FLAG_WORD:
                     cheat_new(2, search_address[ext_selected[0] - 3] - USER_MEM_UNCACHED,
-                             *((unsigned short *) (search_address[ext_selected[0] - 3])));
+                             *((unsigned short *) (search_address[ext_selected[0] - 3] & ~UNCACHED)));
                     break;
                 case FLAG_BYTE:
                     cheat_new(1, search_address[ext_selected[0] - 3] - USER_MEM_UNCACHED,
-                             *((unsigned char *) (search_address[ext_selected[0] - 3])));
+                             *((unsigned char *) (search_address[ext_selected[0] - 3] & ~UNCACHED)));
                     break;
                 default:
                     break;
@@ -555,15 +555,15 @@ void menu_input_edit_diff_search(unsigned int pad_buttons) {
             switch (search_history[0].flags & FLAG_DWORD) {
                 case FLAG_DWORD:
                     cheat_new(4, search_address[ext_selected[0] - 3] - USER_MEM_UNCACHED,
-                             *((unsigned int *) (search_address[ext_selected[0] - 3])));
+                             *((unsigned int *) (search_address[ext_selected[0] - 3] & ~UNCACHED)));
                     break;
                 case FLAG_WORD:
                     cheat_new(2, search_address[ext_selected[0] - 3] - USER_MEM_UNCACHED,
-                             *((unsigned short *) (search_address[ext_selected[0] - 3])));
+                             *((unsigned short *) (search_address[ext_selected[0] - 3] & ~UNCACHED)));
                     break;
                 case FLAG_BYTE:
                     cheat_new(1, search_address[ext_selected[0] - 3] - USER_MEM_UNCACHED,
-                             *((unsigned char *) (search_address[ext_selected[0] - 3])));
+                             *((unsigned char *) (search_address[ext_selected[0] - 3] & ~UNCACHED)));
                     break;
                 default:
                     break;

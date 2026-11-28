@@ -438,7 +438,7 @@ void menu_draw_edit_text_search(void) {
         scounter = 0;
         while (scounter < 16) {
             if ((search_address[counter] + scounter) < END_ADDRESS) {
-                buffer[scounter] = *((unsigned char *) (search_address[counter] + scounter));
+                buffer[scounter] = *((unsigned char *) ((search_address[counter] + scounter) & ~UNCACHED));
                 if ((buffer[scounter] <= 0x20) || (buffer[scounter] == 0xFF)) buffer[scounter] = '.';
             } else {
                 break;

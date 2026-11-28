@@ -81,6 +81,9 @@ void menu_draw_value_columns(unsigned int *value, unsigned char flags, unsigned 
 
 // Hex, decimal, ASCII and float columns for the game memory at a search result address.
 void menu_draw_memory_columns(unsigned int address, unsigned char flags) {
+    //Read through the cache: an uncached read can show an old value the game has not written back yet
+    address &= ~UNCACHED;
+
     //Print out the hex
     switch (flags & FLAG_DWORD) {
         case FLAG_DWORD:
