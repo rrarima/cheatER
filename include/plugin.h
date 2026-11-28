@@ -1,10 +1,6 @@
 #ifndef CHEATER_PLUGIN_H
 #define CHEATER_PLUGIN_H
 
-/*
- * Plugin lifecycle (module entry points live in main.c).
- */
-
 #include <pspkerneltypes.h>
 
 extern unsigned char running;

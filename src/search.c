@@ -12,6 +12,7 @@
 #include "cheat.h"
 #include "common.h"
 #include "menu.h"
+#include "menu_style.h"
 #include "search.h"
 
 
@@ -40,18 +41,23 @@
  */
 
 #define SEARCH_HEADER 8
-#define SEARCH_GROUP 32                    // Slots per bitmap group (one mask word)
-#define SEARCH_SLACK 128                   // Room before the read buffer for a carried-over tail (max group bytes)
-#define SEARCH_CHECK_BYTES 0x100000        // RAM bytes between progress/abort checks
-#define SEARCH_CHECK_RECORDS 0x4000        // List records between progress/abort checks
-#define SEARCH_CHECKPOINTS 32              // Saved places in a bitmap file, for fast paging
+#define SEARCH_FORMAT_BITMAP 'B'
+#define SEARCH_FORMAT_LIST 'L'
+#define SEARCH_SLOTS_PER_GROUP 32
+#define SEARCH_TAIL_ROOM 128
+#define SEARCH_CHECK_EVERY_BYTES 0x100000
+#define SEARCH_CHECK_EVERY_RECORDS 0x4000
+#define SEARCH_CHECKPOINTS 32
 #define SEARCH_RAM_SPAN (END_ADDRESS - START_ADDRESS)
+#define SEARCH_RAM_DUMP_PATH "ms0:/search.ram"
+#define SEARCH_FAST_CPU_MHZ 333
+#define SEARCH_FAST_BUS_MHZ 166
 
 static const unsigned int search_buf_sizes[] = {0x10000, 0x4000, 0x1000};
 
 typedef struct SearchIn {
     int fd;
-    unsigned char *data;                   // Aligned start of the read area (SEARCH_SLACK bytes of room before it)
+    unsigned char *data;                   // Aligned start of the read area (SEARCH_TAIL_ROOM bytes of room before it)
     unsigned int cap;
     unsigned char *pos;
     unsigned char *end;
@@ -66,9 +72,9 @@ typedef struct SearchOut {
 } SearchOut;
 
 typedef struct SearchCheckpoint {
-    unsigned int hits;                     // Hits before this group
+    unsigned int hits_before;
     unsigned int group;
-    unsigned int offset;                   // File offset of the group's mask
+    unsigned int mask_offset;
 } SearchCheckpoint;
 
 static SearchIn rd;
@@ -102,28 +108,14 @@ unsigned char *search_mode_name[] = {
         "  6=Equal to  "};
 
 void search_history_reset(void) {
-    //Clear the search history to 0
+    unsigned int row;
     memset(&search_history, 0, sizeof(search_history));
-    search_history[0].flags |= FLAG_DWORD;
-    search_history[1].flags |= FLAG_DWORD;
-    search_history[2].flags |= FLAG_DWORD;
-    search_history[3].flags |= FLAG_DWORD;
-    search_history[4].flags |= FLAG_DWORD;
-    search_history[5].flags |= FLAG_DWORD;
-    search_history[6].flags |= FLAG_DWORD;
-    search_history[7].flags |= FLAG_DWORD;
-    search_history[8].flags |= FLAG_DWORD;
-    search_history[9].flags |= FLAG_DWORD;
-    search_history[10].flags |= FLAG_DWORD;
-    search_history[11].flags |= FLAG_DWORD;
-    search_history[12].flags |= FLAG_DWORD;
-    search_history[13].flags |= FLAG_DWORD;
-    search_history[14].flags |= FLAG_DWORD;
-    search_history[15].flags |= FLAG_DWORD;
+    for (row = 0; row < sizeof(search_history) / sizeof(search_history[0]); row++) {
+        search_history[row].flags |= FLAG_DWORD;
+    }
 }
 
 void search_history_push(unsigned char std_val) {
-    //Shift the history down one row and record the new step's mode
     if (search_history_counter < 15) {
         search_history_counter++;
     }
@@ -131,7 +123,6 @@ void search_history_push(unsigned char std_val) {
     search_history[1].std_val = std_val;
 }
 
-// Width in bytes of a Block's value (1, 2 or 4)
 static unsigned int search_width(unsigned char flags) {
     switch (flags & FLAG_DWORD) {
         case FLAG_BYTE:
@@ -148,7 +139,7 @@ static unsigned int search_mask(unsigned int width) {
 }
 
 static unsigned int search_groups(unsigned int width) {
-    return SEARCH_RAM_SPAN / (SEARCH_GROUP * width);
+    return SEARCH_RAM_SPAN / (SEARCH_SLOTS_PER_GROUP * width);
 }
 
 static unsigned int search_popcount(unsigned int m) {
@@ -176,10 +167,10 @@ static int search_mem_open(void) {
     for (i = 0; i < sizeof(search_buf_sizes) / sizeof(search_buf_sizes[0]); i++) {
         unsigned int cap = search_buf_sizes[i];
         search_mem_block = sceKernelAllocPartitionMemory(1, "cheatERsearch", PSP_SMEM_Low,
-                                                         SEARCH_SLACK + (2 * cap) + 64, NULL);
+                                                         SEARCH_TAIL_ROOM + (2 * cap) + 64, NULL);
         if (search_mem_block >= 0) {
             unsigned int base = (unsigned int) sceKernelGetBlockHeadAddr(search_mem_block);
-            base = (base + SEARCH_SLACK + 63) & ~63u;
+            base = (base + SEARCH_TAIL_ROOM + 63) & ~63u;
             rd.data = (unsigned char *) base;
             rd.cap = cap;
             wr.data = (unsigned char *) (base + cap);
@@ -201,7 +192,7 @@ static void in_start(int fd) {
 }
 
 /*
- * Return a pointer to the next n bytes (n <= SEARCH_SLACK) and move past them, or NULL at the end
+ * Return a pointer to the next n bytes (n <= SEARCH_TAIL_ROOM) and move past them, or NULL at the end
  * of the file. A tail left in the buffer is copied in front of the data area, so every read
  * still lands on the aligned buffer.
  */
@@ -231,7 +222,6 @@ static int out_flush(void) {
     return ok;
 }
 
-// Queue n bytes. Returns 0 if the file could not be written.
 static int out_write(const void *src, unsigned int n) {
     if (wr.used + n > wr.cap) {
         if (!out_flush()) return 0;
@@ -241,7 +231,6 @@ static int out_write(const void *src, unsigned int n) {
     return 1;
 }
 
-// Queue one list record.
 static int out_record(unsigned int addr, const unsigned char *value, unsigned int width) {
     if (wr.used + 4 + width > wr.cap) {
         if (!out_flush()) return 0;
@@ -253,7 +242,7 @@ static int out_record(unsigned int addr, const unsigned char *value, unsigned in
     return 1;
 }
 
-// Live read of game RAM. Takes an uncached address and reads it through the cache.
+// Takes an uncached address and reads it through the cache.
 static unsigned int ram_read(unsigned int addr, unsigned int width) {
     addr &= ~UNCACHED;
     switch (width) {
@@ -266,27 +255,33 @@ static unsigned int ram_read(unsigned int addr, unsigned int width) {
     }
 }
 
-/*
- * The one comparison used by every kind of search.
- *   mode 0 Same, 1 Different, 2 Greater, 3 Less, 4 Inc by target, 5 Dec by target, 6 Equal to target
- * `old` is the value stored at the last step (ignored for exact searches), `now` is the live value.
- * Always inlined, so a constant `mode` turns into one compare with no switch.
- */
+enum {
+    MODE_SAME,
+    MODE_DIFFERENT,
+    MODE_GREATER,
+    MODE_LESS,
+    MODE_INC_BY_TARGET,
+    MODE_DEC_BY_TARGET,
+    MODE_EQUAL_TO_TARGET
+};
+
+// `old` is the value stored at the last step (ignored for exact searches), `now` is the live value.
+// Always inlined, so a constant `mode` turns into one compare with no switch.
 static inline __attribute__((always_inline)) int search_match(unsigned int mode, unsigned int mask,
                                                               unsigned int old, unsigned int now,
                                                               unsigned int target) {
     switch (mode) {
-        case 0:
+        case MODE_SAME:
             return now == old;
-        case 1:
+        case MODE_DIFFERENT:
             return now != old;
-        case 2:
+        case MODE_GREATER:
             return now > old;
-        case 3:
+        case MODE_LESS:
             return now < old;
-        case 4:
+        case MODE_INC_BY_TARGET:
             return now == ((old + target) & mask);
-        case 5:
+        case MODE_DEC_BY_TARGET:
             return now == ((old - target) & mask);
         default:
             return now == (target & mask);
@@ -339,7 +334,7 @@ static inline __attribute__((always_inline)) unsigned int group_match(
     while (m) {
         unsigned int j = search_low_bit(m);
         unsigned int v = load_slot(now, j, width);
-        unsigned int o = (mode == 6) ? 0 : load_slot(old, packed ? k : j, width);
+        unsigned int o = (mode == SEARCH_MODE_EXACT) ? 0 : load_slot(old, packed ? k : j, width);
         m &= m - 1;
         k++;
         if (search_match(mode, mask, o, v, target)) {
@@ -352,7 +347,6 @@ static inline __attribute__((always_inline)) unsigned int group_match(
     return out;
 }
 
-// Compare every slot of a group (step 1). No bit walking, the whole group is checked in order.
 static inline __attribute__((always_inline)) unsigned int group_scan(
         unsigned int mode, unsigned int width, const unsigned char *now, const unsigned char *old,
         unsigned int target, unsigned char *vals, unsigned int *n_out) {
@@ -361,9 +355,9 @@ static inline __attribute__((always_inline)) unsigned int group_scan(
     unsigned int n = 0;
     unsigned int j;
 
-    for (j = 0; j < SEARCH_GROUP; j++) {
+    for (j = 0; j < SEARCH_SLOTS_PER_GROUP; j++) {
         unsigned int v = load_slot(now, j, width);
-        unsigned int o = (mode == 6) ? 0 : load_slot(old, j, width);
+        unsigned int o = (mode == SEARCH_MODE_EXACT) ? 0 : load_slot(old, j, width);
         if (search_match(mode, mask, o, v, target)) {
             out |= 1u << j;
             store_slot(vals, n, width, v);
@@ -409,14 +403,14 @@ static unsigned int group_match_any(unsigned int mode, unsigned int width, unsig
     }
 }
 
-// Progress line plus abort check. Redraws only when the % changes. Returns 1 if the player held () to abort.
+// Progress line plus abort check. Returns 1 if the player held () to abort.
 static int search_check(unsigned int percent) {
     if (!cheat_pause) sceKernelDelayThread(1500);
 
     if (percent != search_last_percent) {
         search_last_percent = percent;
-        LINE_CLEAR(33);
-        pspDebugScreenSetTextColor(0xFFFF8000);
+        LINE_CLEAR(HELP_LINE);
+        pspDebugScreenSetTextColor(COLOR_HELP);
         snprintf((char *) buffer, sizeof(buffer), "Searching = %02u%%; Hold () to Abort", percent);
         pspDebugScreenPuts((char *) buffer);
     }
@@ -424,8 +418,8 @@ static int search_check(unsigned int percent) {
     sceCtrlPeekBufferPositive(&pad, 1);
 
     if (pad.Buttons & PSP_CTRL_CIRCLE) {
-        LINE_CLEAR(33);
-        pspDebugScreenSetTextColor(0xFFFF8000);
+        LINE_CLEAR(HELP_LINE);
+        pspDebugScreenSetTextColor(COLOR_HELP);
         pspDebugScreenPuts("Search Aborted");
 
         do {
@@ -437,7 +431,6 @@ static int search_check(unsigned int percent) {
     return 0;
 }
 
-// Write one bitmap group: its mask, then its packed values.
 static int out_group(unsigned int mask, const unsigned char *vals, unsigned int n, unsigned int width) {
     if (!out_write(&mask, 4)) return 0;
     if (n && !out_write(vals, n * width)) return 0;
@@ -445,7 +438,6 @@ static int out_group(unsigned int mask, const unsigned char *vals, unsigned int 
     return 1;
 }
 
-// Write the hits of one group as list records.
 static int out_group_list(unsigned int base, unsigned int mask, const unsigned char *vals, unsigned int width) {
     unsigned int k = 0;
     while (mask) {
@@ -457,17 +449,12 @@ static int out_group_list(unsigned int base, unsigned int mask, const unsigned c
     return 1;
 }
 
-/*
- * Step 1: check every slot of game RAM, one group at a time, and write a bitmap file.
- * For unknown-value searches `use_dump` is set and the "before" values come from the dump file,
- * which is already positioned at START_ADDRESS.
- */
 static int search_scan(unsigned int width, unsigned int mode, unsigned int target, int use_dump) {
     unsigned int groups = search_groups(width);
-    unsigned int group_bytes = SEARCH_GROUP * width;
-    unsigned int check_every = SEARCH_CHECK_BYTES / group_bytes;
-    unsigned int vals[SEARCH_GROUP];
-    unsigned int oldv[SEARCH_GROUP];
+    unsigned int group_bytes = SEARCH_SLOTS_PER_GROUP * width;
+    unsigned int check_every = SEARCH_CHECK_EVERY_BYTES / group_bytes;
+    unsigned int vals[SEARCH_SLOTS_PER_GROUP];
+    unsigned int oldv[SEARCH_SLOTS_PER_GROUP];
     unsigned int g;
 
     for (g = 0; g < groups; g++) {
@@ -496,13 +483,12 @@ static int search_scan(unsigned int width, unsigned int mode, unsigned int targe
     return SEARCH_OK;
 }
 
-// Re-check a bitmap file against live RAM. Writes a bitmap file, or a list file when `to_list` is set.
 static int search_refine_bitmap(unsigned int width, unsigned int mode, unsigned int target, int to_list) {
     unsigned int groups = search_groups(width);
-    unsigned int group_bytes = SEARCH_GROUP * width;
-    unsigned int check_every = SEARCH_CHECK_BYTES / group_bytes;
-    unsigned int vals[SEARCH_GROUP];
-    unsigned int oldv[SEARCH_GROUP];
+    unsigned int group_bytes = SEARCH_SLOTS_PER_GROUP * width;
+    unsigned int check_every = SEARCH_CHECK_EVERY_BYTES / group_bytes;
+    unsigned int vals[SEARCH_SLOTS_PER_GROUP];
+    unsigned int oldv[SEARCH_SLOTS_PER_GROUP];
     unsigned int g;
 
     for (g = 0; g < groups; g++) {
@@ -517,9 +503,9 @@ static int search_refine_bitmap(unsigned int width, unsigned int mode, unsigned 
             if (search_check((g * 100) / groups)) return SEARCH_ABORTED;
         }
 
-        //The end of the file before the last group means the previous step was aborted there
         p = in_take(4);
-        if (p == NULL) break;
+        int previous_step_aborted_here = (p == NULL);
+        if (previous_step_aborted_here) break;
         memcpy(&in_mask, p, 4);
 
         n_in = search_popcount(in_mask);
@@ -543,7 +529,6 @@ static int search_refine_bitmap(unsigned int width, unsigned int mode, unsigned 
     return SEARCH_OK;
 }
 
-// Re-check every record of a list file against live RAM. Writes a list file.
 static int search_refine_list(unsigned int width, unsigned int mode, unsigned int target, unsigned int count) {
     unsigned int mask = search_mask(width);
     unsigned int i;
@@ -553,7 +538,7 @@ static int search_refine_list(unsigned int width, unsigned int mode, unsigned in
     unsigned char *rec;
 
     for (i = 0; i < count; i++) {
-        if (!(i % SEARCH_CHECK_RECORDS)) {
+        if (!(i % SEARCH_CHECK_EVERY_RECORDS)) {
             if (search_check((i * 100) / count)) return SEARCH_ABORTED;
         }
 
@@ -571,11 +556,10 @@ static int search_refine_list(unsigned int width, unsigned int mode, unsigned in
     return SEARCH_OK;
 }
 
-// Read a file's header. Returns 1 if it is valid.
 static int search_read_header(int fd, unsigned char *format, unsigned int *width, unsigned int *count) {
     unsigned char h[SEARCH_HEADER];
     if (sceIoRead(fd, h, SEARCH_HEADER) != SEARCH_HEADER) return 0;
-    if ((h[0] != 'B') && (h[0] != 'L')) return 0;
+    if ((h[0] != SEARCH_FORMAT_BITMAP) && (h[0] != SEARCH_FORMAT_LIST)) return 0;
     if ((h[1] != '1') && (h[1] != '2') && (h[1] != '4')) return 0;
     *format = h[0];
     *width = h[1] - '0';
@@ -600,10 +584,16 @@ static int search_open_input(const char *name, unsigned int skip) {
     return fd;
 }
 
+static int search_flush_and_write_hit_count(unsigned char format, unsigned int width) {
+    if (!out_flush()) return 0;
+    sceIoLseek(wr.fd, 0, SEEK_SET);
+    return search_write_header(format, width, wr.count) && out_flush();
+}
+
 int search_step(unsigned int mode, unsigned int flags, unsigned int target, unsigned char unknown) {
     unsigned int width = search_width(flags);
     unsigned int new_no = search_no + 1;
-    unsigned char format = 'B';
+    unsigned char format = SEARCH_FORMAT_BITMAP;
     char name[32];
     char prev[32];
     int status = SEARCH_OK;
@@ -624,12 +614,10 @@ int search_step(unsigned int mode, unsigned int flags, unsigned int target, unsi
     wr.count = 0;
     rd.fd = -1;
 
-    //Open the input, and work out the output format and width
     if (search_no == 0) {
         if (unknown) {
-            //Unknown value: compare the RAM dump (taken from the Searcher tab) with live RAM
-            //The dump starts at USER_MEM_BASE; skip to START_ADDRESS
-            rd.fd = search_open_input("ms0:/search.ram", START_ADDRESS - USER_MEM_UNCACHED);
+            unsigned int dump_bytes_before_search_start = START_ADDRESS - USER_MEM_UNCACHED;
+            rd.fd = search_open_input(SEARCH_RAM_DUMP_PATH, dump_bytes_before_search_start);
             if (rd.fd < 0) status = SEARCH_ERR_OPEN;
         }
     } else {
@@ -642,21 +630,22 @@ int search_step(unsigned int mode, unsigned int flags, unsigned int target, unsi
             status = SEARCH_ERR_OPEN;
         } else {
             in_start(rd.fd);
-            list_in = (prev_format == 'L');
+            list_in = (prev_format == SEARCH_FORMAT_LIST);
             in_count = prev_count;
-            //Switch to a list once a list (4 extra bytes a hit) is smaller than the bitmap's masks
-            if (list_in || (prev_count < search_groups(width))) format = 'L';
+            int list_is_smaller_than_masks = (prev_count < search_groups(width));
+            if (list_in || list_is_smaller_than_masks) format = SEARCH_FORMAT_LIST;
         }
     }
 
     if ((status == SEARCH_OK) && !search_write_header(format, width, 0)) status = SEARCH_ERR_SPACE;
 
     if (status == SEARCH_OK) {
-        //Make RAM reads see what the game just wrote, then run at full speed for the step
         sceKernelDcacheWritebackInvalidateAll();
         cpu_freq = scePowerGetCpuClockFrequencyInt();
         bus_freq = scePowerGetBusClockFrequencyInt();
-        if (cpu_freq < 333) scePowerSetClockFrequency(333, 333, 166);
+        if (cpu_freq < SEARCH_FAST_CPU_MHZ) {
+            scePowerSetClockFrequency(SEARCH_FAST_CPU_MHZ, SEARCH_FAST_CPU_MHZ, SEARCH_FAST_BUS_MHZ);
+        }
         search_last_percent = 0xFFFFFFFF;
 
         if (search_no == 0) {
@@ -664,22 +653,16 @@ int search_step(unsigned int mode, unsigned int flags, unsigned int target, unsi
         } else if (list_in) {
             status = search_refine_list(width, mode, target, in_count);
         } else {
-            status = search_refine_bitmap(width, mode, target, format == 'L');
+            status = search_refine_bitmap(width, mode, target, format == SEARCH_FORMAT_LIST);
         }
 
-        if (cpu_freq < 333) scePowerSetClockFrequency(cpu_freq, cpu_freq, bus_freq);
+        if (cpu_freq < SEARCH_FAST_CPU_MHZ) scePowerSetClockFrequency(cpu_freq, cpu_freq, bus_freq);
     }
 
     if (rd.fd >= 0) sceIoClose(rd.fd);
 
-    //Flush, then put the real hit count in the header
     if ((status == SEARCH_OK) || (status == SEARCH_ABORTED)) {
-        if (!out_flush()) {
-            status = SEARCH_ERR_SPACE;
-        } else {
-            sceIoLseek(wr.fd, 0, SEEK_SET);
-            if (!search_write_header(format, width, wr.count) || !out_flush()) status = SEARCH_ERR_SPACE;
-        }
+        if (!search_flush_and_write_hit_count(format, width)) status = SEARCH_ERR_SPACE;
     }
     sceIoClose(wr.fd);
     search_mem_close();
@@ -689,7 +672,6 @@ int search_step(unsigned int mode, unsigned int flags, unsigned int target, unsi
         return status;
     }
 
-    //OK and ABORTED both keep their results (an aborted step keeps the hits found so far)
     search_no = new_no;
     if (search_max < search_no) search_max = search_no;
     search_result_counter = wr.count;
@@ -717,13 +699,13 @@ static unsigned int search_window_bitmap(int fd, unsigned int width, unsigned in
         search_cp_step = (count / SEARCH_CHECKPOINTS) + 1;
     }
     for (i = 0; i < search_cp_count; i++) {
-        if (search_cp[i].hits <= start) at = search_cp[i];
+        if (search_cp[i].hits_before <= start) at = search_cp[i];
     }
 
-    sceIoLseek(fd, at.offset, SEEK_SET);
+    sceIoLseek(fd, at.mask_offset, SEEK_SET);
     in_start(fd);
-    offset = at.offset;
-    hits = at.hits;
+    offset = at.mask_offset;
+    hits = at.hits_before;
 
     for (g = at.group; (g < groups) && (n < SEARCH_WINDOW); g++) {
         unsigned char *p = in_take(4);
@@ -734,17 +716,18 @@ static unsigned int search_window_bitmap(int fd, unsigned int width, unsigned in
         memcpy(&mask, p, 4);
         pc = search_popcount(mask);
 
-        //Save a checkpoint at the first group past the next checkpoint mark
-        if ((search_cp_count < SEARCH_CHECKPOINTS) && (hits >= (search_cp_count * search_cp_step)) &&
-            ((search_cp_count == 0) || (g > search_cp[search_cp_count - 1].group))) {
-            search_cp[search_cp_count].hits = hits;
+        int has_room_for_checkpoint = (search_cp_count < SEARCH_CHECKPOINTS);
+        int past_next_checkpoint_mark = (hits >= (search_cp_count * search_cp_step));
+        int after_last_checkpoint = (search_cp_count == 0) || (g > search_cp[search_cp_count - 1].group);
+        if (has_room_for_checkpoint && past_next_checkpoint_mark && after_last_checkpoint) {
+            search_cp[search_cp_count].hits_before = hits;
             search_cp[search_cp_count].group = g;
-            search_cp[search_cp_count].offset = offset;
+            search_cp[search_cp_count].mask_offset = offset;
             search_cp_count++;
         }
 
         if (pc && ((hits + pc) > start)) {
-            unsigned int base = START_ADDRESS + (g * SEARCH_GROUP * width);
+            unsigned int base = START_ADDRESS + (g * SEARCH_SLOTS_PER_GROUP * width);
             unsigned int k = 0;
             while (mask && (n < SEARCH_WINDOW)) {
                 unsigned int j = search_low_bit(mask);
@@ -778,6 +761,12 @@ static unsigned int search_window_list(int fd, unsigned int width, unsigned int 
         memcpy(&search_address[i], &search_win_buf[i * rec], 4);
     }
     return n;
+}
+
+static unsigned int search_page_start(unsigned int start, unsigned int count) {
+    if (count == 0) return 0;
+    if (start >= count) return ((count - 1) / SEARCH_WINDOW) * SEARCH_WINDOW;
+    return start;
 }
 
 void search_window_load(unsigned int start) {
@@ -814,15 +803,10 @@ void search_window_load(unsigned int start) {
     }
     search_result_counter = count;
 
-    //Keep the window on a page boundary and inside the results
-    if (count == 0) {
-        start = 0;
-    } else if (start >= count) {
-        start = ((count - 1) / SEARCH_WINDOW) * SEARCH_WINDOW;
-    }
+    start = search_page_start(start, count);
 
     if (count > 0) {
-        if (format == 'L') {
+        if (format == SEARCH_FORMAT_LIST) {
             n = search_window_list(fd, width, count, start);
         } else if (search_mem_open()) {
             n = search_window_bitmap(fd, width, count, start);

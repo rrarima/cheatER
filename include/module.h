@@ -10,16 +10,10 @@
 
 */
 
-
-// *** INCLUDES ***
-
 #include <pspkernel.h>
 #include <pspsdk.h>
 #include <psputilsforkernel.h>
 #include <string.h>
-
-
-// *** STRUCTURES ***
 
 typedef struct ModuleSyscallHeader {
     void *unk;
@@ -32,9 +26,6 @@ typedef struct ModuleFunc {
     u32 addr;
     u32 *sysaddr;
 } ModuleFunc;
-
-
-// *** FUNCTIONS DECLARATIONS ***
 
 SceUID module_load(const char *, int, int);
 u32 module_load_start(const char *, int, int);

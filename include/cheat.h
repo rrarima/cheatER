@@ -1,13 +1,6 @@
 #ifndef CHEATER_CHEAT_H
 #define CHEATER_CHEAT_H
 
-/*
- * Cheat engine: the loaded cheats, their memory blocks, and turning them on/off.
- */
-
-// *** STRUCTURES ***
-
-// One address/value pair of a cheat.
 typedef struct Block {
     unsigned char flags;
     unsigned int address;
@@ -15,16 +8,13 @@ typedef struct Block {
     unsigned int hak_val; // Cheat (ON) value
 } Block;
 
-// A named cheat made up of `len` blocks starting at index `block`.
+// `len` blocks starting at index `block`
 typedef struct Cheat {
     unsigned short block;
     unsigned short len;
     unsigned char flags;
     unsigned char name[32];
 } Cheat;
-
-
-// *** DEFINES ***
 
 // Block flags
 #define FLAG_REAL (1 << 3) // The file gave this line a real address (0x08......), so save it back that way
@@ -61,9 +51,6 @@ typedef struct CheatPtr {
     unsigned char moved;  // A pointer changed since it was last seen, so the OFF values must be read again
 } CheatPtr;
 
-
-// *** GLOBALS ***
-
 extern unsigned int block_total;
 extern unsigned int cheat_total;
 extern Block block[BLOCK_MAX];
@@ -74,9 +61,6 @@ extern unsigned int cheat_hz;      // Re-apply delay in microseconds (0 = off)
 extern unsigned char cheat_flash;  // Extra re-applies still to do
 extern unsigned char cheat_real_default; // New cheats use real addresses (Settings)
 extern unsigned int cheat_no;      // Counter used to name "NEW CHEAT %d"
-
-
-// *** FUNCTIONS ***
 
 unsigned int char2hex(unsigned char *data, unsigned int *type);
 void cheat_new(unsigned char size, unsigned int address, unsigned int value);

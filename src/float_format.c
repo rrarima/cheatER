@@ -75,6 +75,29 @@ static char get_num(float *val, int *exp) {
     return ret;
 }
 
+static void normalise_value(float *normval, int *exp) {
+    int digits = 0;
+
+    if (*normval > 0.0f) {
+        while ((*normval >= 1e8f) && (digits++ < 100)) {
+            *normval *= 1e-8f;
+            *exp += 8;
+        }
+        while ((*normval >= 10.0f) && (digits++ < 100)) {
+            *normval *= 0.1f;
+            (*exp)++;
+        }
+        while ((*normval < 1e-8f) && (digits++ < 100)) {
+            *normval *= 1e8f;
+            *exp -= 8;
+        }
+        while ((*normval < 1.0f) && (digits++ < 100)) {
+            *normval *= 10.0f;
+            (*exp)--;
+        }
+    }
+}
+
 void f_cvt(unsigned int addr, char *buf, int bufsize, int precision, int mode) {
     if (addr % 4) {
         strncpy(buf, "ERR", bufsize);
@@ -84,7 +107,6 @@ void f_cvt(unsigned int addr, char *buf, int bufsize, int precision, int mode) {
     char conv_buf[128];
     char *conv_p = conv_buf;
     float normval;
-    int digits = 0;
     int exp = 0;
     int exp_pos = 0;
     int inf;
@@ -93,7 +115,6 @@ void f_cvt(unsigned int addr, char *buf, int bufsize, int precision, int mode) {
     int rndpos = 0;
     float val = *((float *) (addr));
 
-    /* check for nan and +/- infinity */
     inf = is_inf(addr);
     if (inf != 0) {
         if (inf < 0) {
@@ -114,7 +135,7 @@ void f_cvt(unsigned int addr, char *buf, int bufsize, int precision, int mode) {
 
     if (val < 0.0f) {
         sign = 1;
-        normval -= val;
+        normval = -val;
     } else {
         sign = 0;
         normval = val;
@@ -124,25 +145,7 @@ void f_cvt(unsigned int addr, char *buf, int bufsize, int precision, int mode) {
         precision = 6;
     }
 
-    /* normalise value */
-    if (normval > 0.0f) {
-        while ((normval >= 1e8f) && (digits++ < 100)) {
-            normval *= 1e-8f;
-            exp += 8;
-        }
-        while ((normval >= 10.0f) && (digits++ < 100)) {
-            normval *= 0.1f;
-            exp++;
-        }
-        while ((normval < 1e-8f) && (digits++ < 100)) {
-            normval *= 1e8f;
-            exp -= 8;
-        }
-        while ((normval < 1.0f) && (digits++ < 100)) {
-            normval *= 10.0f;
-            exp--;
-        }
-    }
+    normalise_value(&normval, &exp);
 
     for (rndpos = precision, round = 0.4999f; rndpos > 0; rndpos--, round *= 0.1f)
         ;

@@ -2,7 +2,7 @@
 #define CHEATER_GAME_PAUSE_H
 
 /*
- * Pausing the game by suspending every thread that wasn't running when the plugin started.
+ * The game is paused by suspending every thread that wasn't running when the plugin started.
  */
 
 #include <pspkerneltypes.h>

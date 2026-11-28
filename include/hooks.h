@@ -1,10 +1,6 @@
 #ifndef CHEATER_HOOKS_H
 #define CHEATER_HOOKS_H
 
-/*
- * System function hooks: MAC address spoofing and the OpenPSID patch.
- */
-
 #include "module.h"
 
 typedef struct Hook {

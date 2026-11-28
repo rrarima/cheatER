@@ -36,7 +36,7 @@ unsigned char track_status = 0;
 unsigned char track_pause = 0;
 unsigned char cheat_button_age_x = 0;
 unsigned char cheat_button_age_y = 0;
-unsigned char copy_menu = 0;//0=Menu Off, 1=Menu On, Copy selected, 2=Menu On, Paste selected
+unsigned char copy_menu = 0;
 unsigned int copy_data = USER_MEM_START;
 
 unsigned char lol_init = 1;

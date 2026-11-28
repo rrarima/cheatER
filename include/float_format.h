@@ -2,7 +2,7 @@
 #define CHEATER_FLOAT_FORMAT_H
 
 /*
- * Float to text conversion (taken from PSPLINK util.c, BSD licensed).
+ * Taken from PSPLINK util.c (BSD licensed).
  * Renamed from float.h so it no longer shadows the standard <float.h>.
  */
 

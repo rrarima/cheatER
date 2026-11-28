@@ -2,19 +2,14 @@
 #define CHEATER_POINTER_H
 
 /*
- * Pointer Finder (Tools tab). Finds where a value lives for good, so a code works every boot.
- *
- * 1. Static check: an address inside a loaded game module (its code, data or bss) never moves,
- *    so a plain code works. Anything else is heap memory the game made at run time.
- * 2. Pointer scan: find words in RAM that hold an address a little below the target
- *    (target - offset). Pointers stored in static memory are listed first.
- * 3. Re-check: after a level change, set the new address of the value. Only pointers that
- *    still lead to it are kept.
- * 4. Go deeper: a pointer that is itself on the heap can be scanned for in turn (multi-level).
- *
- * All addresses here are real cached addresses (0x08......).
+ * Pointer Finder (Tools tab). Heap memory moves between runs, so instead of the value's address
+ * we look for a pointer to it that sits in a loaded game module (static memory never moves).
+ * Scan for words in RAM holding target - offset, list static pointers first, re-check after a
+ * level change to drop the ones that stopped leading to the value, and go deeper when the
+ * pointer is itself on the heap. All addresses are real cached addresses (0x08......).
  */
 
+#define PTR_SCORE_HEAP 0x80000000 // Score bit for a pointer stored outside the game modules
 #define PTR_MAX 128       // Pointers kept from one scan (the best ones)
 #define PTR_DEPTH 4       // Most pointer levels
 
@@ -23,6 +18,17 @@ typedef struct PtrCandidate {
     unsigned int offset;  // What to add to the pointer to reach the target
     unsigned int score;   // Lower is better: static first, then small offset
 } PtrCandidate;
+
+// Rows of the Tools tab; the pointers found are listed after TOOLS_ROWS
+enum ToolsRow {
+    TOOLS_ROW_ADDRESS = 0,
+    TOOLS_ROW_MAX_OFFSET,
+    TOOLS_ROW_SCAN,
+    TOOLS_ROW_RECHECK,
+    TOOLS_ROW_ADD_ORIGIN_CHEAT,
+    TOOLS_ROW_RESET,
+    TOOLS_ROWS
+};
 
 extern PtrCandidate ptr_list[PTR_MAX];
 extern unsigned int ptr_count;      // Pointers in ptr_list

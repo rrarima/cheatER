@@ -1,11 +1,6 @@
 #ifndef CHEATER_MENU_DRAW_H
 #define CHEATER_MENU_DRAW_H
 
-/*
- * The individual menu screens drawn by menu_draw() (see menu.h).
- * Each one draws into the debug screen using the shared menu state.
- */
-
 // Back buffer: open/close around the menu, copy to the screen, clear between screens (menu_draw.c)
 void menu_back_buffer_open(void);
 void menu_back_buffer_close(void);
@@ -14,6 +9,7 @@ void menu_clear_screen(void);
 
 // Shared helpers (menu_draw.c)
 int menu_row_hidden(int row, int selected, int half, int total);
+void menu_set_row_colour(int selected);
 void menu_draw_value_columns(unsigned int *value, unsigned char flags, unsigned char indent);
 void menu_draw_memory_columns(unsigned int address, unsigned char flags);
 

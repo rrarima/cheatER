@@ -1,7 +1,3 @@
-/*
- * Button handling for the sub-menus (ext_menu 1-4).
- */
-
 #include <pspctrl.h>
 #include <pspdebug.h>
 #include <pspdisplay.h>
@@ -21,183 +17,229 @@
 #include "menu.h"
 #include "menu_draw.h"
 #include "menu_input.h"
+#include "menu_style.h"
 #include "plugin.h"
 #include "search.h"
 #include "usb.h"
 
 
-// Sub-menu 1: editing the selected cheat's address/value lines
+
+
+#define LAST_HEX_DIGIT 7
+#define LAST_DECIMAL_DIGIT 9
+#define LAST_BYTE_INDEX 3
+#define LAST_UNKNOWN_SEARCH_MODE 5
+#define FIRST_VALUE_SEARCH_MODE 4
+
+#define ADD_EMPTY_CHEAT_ROW 1
+
+#define SEARCH_ROW_VALUE 0
+#define SEARCH_ROW_RUN 1
+#define SEARCH_ROW_UNDO 2
+#define SEARCH_ROW_FIRST_RESULT 3
+
+#define TEXT_ROW_VALUE 0
+#define TEXT_ROW_RUN 1
+#define TEXT_ROW_FIRST_RESULT 2
+#define TEXT_SEARCH_MAX_LENGTH 50
+#define TEXT_SEARCH_PROGRESS_MASK 0xFFFF
+#define TEXT_SEARCH_PROGRESS_PAUSE_US 1500
+#define TEXT_SEARCH_ABORT_POLL_US 150000
+#define ERROR_SCREEN_US 3000000
+
+enum ValueField {
+    FIELD_HEX,
+    FIELD_DECIMAL,
+    FIELD_BYTES
+};
+
+
+static void redraw_and_wait(void) {
+    menu_draw();
+    menu_key_delay(KEY_TAP_DELAY_US);
+}
+
+static void redraw_and_repeat_vertical(void) {
+    menu_draw();
+    if (cheat_button_age_y < KEY_REPEAT_MAX_AGE) cheat_button_age_y++;
+    menu_key_delay(KEY_TAP_DELAY_US - (KEY_REPEAT_SPEEDUP_US * cheat_button_age_y));
+}
+
+static void redraw_and_repeat_horizontal(void) {
+    menu_draw();
+    if (cheat_button_age_x < KEY_REPEAT_MAX_AGE) cheat_button_age_x++;
+    menu_key_delay(KEY_TAP_DELAY_US - (KEY_REPEAT_SPEEDUP_US * cheat_button_age_x));
+}
+
+static void open_copy_menu(void) {
+    copy_menu = 1;
+    redraw_and_wait();
+}
+
+static void close_ext_menu(void) {
+    menu_clear_screen();
+    ext_selected[0] = ext_selected[1] = ext_selected[2] = ext_selected[3] = 0;
+    ext_menu = EXT_NONE;
+    ext_opt = 0;
+    redraw_and_wait();
+}
+
+static unsigned int apply_step(unsigned int value, int direction, unsigned int step) {
+    return (direction > 0) ? (value + step) : (value - step);
+}
+
+static unsigned int hex_digit_step(void) {
+    return 1 << (4 * (LAST_HEX_DIGIT - ext_selected[2]));
+}
+
+static unsigned int decimal_digit_step(void) {
+    return dec_delta[ext_selected[2]];
+}
+
+static unsigned int byte_step(void) {
+    return 1 << (8 * (ext_selected[2]));
+}
+
+static void step_hak_val(Block *target, enum ValueField field, int direction) {
+    switch (field) {
+        case FIELD_HEX:
+            target->hak_val = apply_step(target->hak_val, direction, hex_digit_step());
+            break;
+        case FIELD_DECIMAL:
+            target->hak_val = apply_step(target->hak_val, direction, decimal_digit_step());
+            break;
+        case FIELD_BYTES:
+            target->hak_val = apply_step(target->hak_val, direction, byte_step());
+            break;
+    }
+}
+
+static unsigned int cycle_value_width(unsigned int flags) {
+    switch (flags & FLAG_DWORD) {
+        case FLAG_BYTE:
+            return (flags & ~FLAG_DWORD) | FLAG_WORD;
+        case FLAG_WORD:
+            return (flags & ~FLAG_DWORD) | FLAG_DWORD;
+        case FLAG_DWORD:
+            return (flags & ~FLAG_DWORD) | FLAG_BYTE;
+    }
+    return flags;
+}
+
+static void refresh_std_val(Block *target) {
+    switch (target->flags & FLAG_DWORD) {
+        case FLAG_BYTE:
+            target->std_val = *((unsigned char *) (target->address));
+            break;
+        case FLAG_WORD:
+            target->std_val = *((unsigned short *) (target->address));
+            break;
+        case FLAG_DWORD:
+            target->std_val = *((unsigned int *) (target->address));
+            break;
+        default:
+            block[block_total].flags |= FLAG_UWORD;
+    }
+}
+
+static void step_selected_address(int direction) {
+    Block *target = &block[ext_selected[0]];
+    unsigned int width = target->flags & FLAG_DWORD;
+    int on_last_digit = (ext_selected[2] == LAST_HEX_DIGIT);
+    unsigned int step;
+
+    if (target->flags & FLAG_DMA) return;
+
+    if ((width == FLAG_DWORD) && on_last_digit) {
+        step = 4;
+    } else if ((width == FLAG_WORD) && on_last_digit) {
+        step = 2;
+    } else {
+        step = hex_digit_step();
+    }
+    target->address = apply_step(target->address, direction, step);
+
+    if (target->address < USER_MEM_BASE) {
+        target->address = USER_MEM_BASE;
+    }
+    if (target->address > (USER_MEM_END - 1)) {
+        target->address = USER_MEM_END - 4;
+    }
+    if (cheat_saved) {
+        refresh_std_val(target);
+    }
+}
+
+static void step_cheat_column(int direction) {
+    Block *target = &block[ext_selected[0]];
+
+    switch (ext_selected[1]) {
+        case 0:
+            step_selected_address(direction);
+            break;
+        case 1:
+            if (!(target->flags & FLAG_FREEZE)) {
+                step_hak_val(target, FIELD_HEX, direction);
+            }
+            break;
+        case 2:
+            step_hak_val(target, FIELD_DECIMAL, direction);
+            break;
+        case 3:
+            step_hak_val(target, FIELD_BYTES, direction);
+            break;
+    }
+}
+
+static int ext_menu_for_editor_return(unsigned char editor_return) {
+    return (editor_return == EDITOR_RETURN_DIFF_SEARCH) ? EXT_DIFF_SEARCH : EXT_SEARCH;
+}
+
 void menu_input_edit_cheat(unsigned int pad_buttons) {
     if (pad.Buttons & PSP_CTRL_SELECT) {
-        copy_menu = 1;
-        menu_draw();
-        menu_key_delay(150000);
+        open_copy_menu();
     }
     if (pad.Buttons & PSP_CTRL_CROSS) {
         ext_selected[3] = !ext_selected[3];
-        menu_draw();
-        menu_key_delay(150000);
+        redraw_and_wait();
     }
     if (pad.Buttons & PSP_CTRL_SQUARE) {
-        //Don't allow the user to cause a dword/byte misalignment!!!
-        if (!(block[ext_selected[0]].address % 4)) {
-            switch (block[ext_selected[0]].flags & FLAG_DWORD) {
-                case FLAG_BYTE:
-                    block[ext_selected[0]].flags =
-                            (block[ext_selected[0]].flags & ~FLAG_DWORD) | FLAG_WORD;
-                    break;
-                case FLAG_WORD:
-                    block[ext_selected[0]].flags =
-                            (block[ext_selected[0]].flags & ~FLAG_DWORD) | FLAG_DWORD;
-                    break;
-                case FLAG_DWORD:
-                    block[ext_selected[0]].flags =
-                            (block[ext_selected[0]].flags & ~FLAG_DWORD) | FLAG_BYTE;
-                    break;
-            }
+        int address_is_word_aligned = !(block[ext_selected[0]].address % 4);
+
+        if (address_is_word_aligned) {
+            block[ext_selected[0]].flags = cycle_value_width(block[ext_selected[0]].flags);
         }
-        menu_draw();
-        menu_key_delay(150000);
+        redraw_and_wait();
     }
 
     if (ext_selected[3]) {
         if (pad.Buttons & PSP_CTRL_UP) {
-            switch (ext_selected[1]) {
-                case 0:
-                    if (block[ext_selected[0]].flags & FLAG_DMA) {
-                        //Do nothing =o
-                        break;
-                    } else if (((block[ext_selected[0]].flags & FLAG_DWORD) == FLAG_DWORD) &&
-                               (ext_selected[2] == 7))//Prevent user from misaligned dwords/bytes
-                    {
-                        block[ext_selected[0]].address += 4;
-                    } else if (((block[ext_selected[0]].flags & FLAG_DWORD) == FLAG_WORD) &&
-                               (ext_selected[2] == 7))//Prevent user from misaligned dwords/bytes
-                    {
-                        block[ext_selected[0]].address += 2;
-                    } else {
-                        block[ext_selected[0]].address += (1 << (4 * (7 - ext_selected[2])));
-                    }
-                    if (block[ext_selected[0]].address < USER_MEM_BASE) {
-                        block[ext_selected[0]].address = USER_MEM_BASE;
-                    }
-                    if (block[ext_selected[0]].address > 0x09FFFFFF) {
-                        block[ext_selected[0]].address = 0x09FFFFFC;
-                    }
-                    if (cheat_saved)//Re-Update the std_val
-                    {
-                        switch (block[ext_selected[0]].flags & FLAG_DWORD) {
-                            case FLAG_BYTE:
-                                block[ext_selected[0]].std_val = *((unsigned char *) (block[ext_selected[0]].address));
-                                break;
-                            case FLAG_WORD:
-                                block[ext_selected[0]].std_val = *((unsigned short *) (block[ext_selected[0]].address));
-                                break;
-                            case FLAG_DWORD:
-                                block[ext_selected[0]].std_val = *((unsigned int *) (block[ext_selected[0]].address));
-                                break;
-                            default:
-                                block[block_total].flags |= FLAG_UWORD;
-                        }
-                    }
-                    break;
-                case 1:
-                    if (block[ext_selected[0]].flags & FLAG_FREEZE) {
-                        //Do nothing =o
-                        break;
-                    }
-                    block[ext_selected[0]].hak_val += (1 << (4 * (7 - ext_selected[2])));
-                    break;
-                case 2:
-                    block[ext_selected[0]].hak_val += dec_delta[ext_selected[2]];
-                    break;
-                case 3:
-                    block[ext_selected[0]].hak_val += (1 << (8 * (ext_selected[2])));
-                    break;
-            }
-            menu_draw();
-            if (cheat_button_age_y < 12) cheat_button_age_y++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_y));
+            step_cheat_column(1);
+            redraw_and_repeat_vertical();
         } else if (pad.Buttons & PSP_CTRL_DOWN) {
-            switch (ext_selected[1]) {
-                case 0:
-                    if (block[ext_selected[0]].flags & FLAG_DMA) {
-                        //Do nothing =o
-                        break;
-                    } else if (((block[ext_selected[0]].flags & FLAG_DWORD) == FLAG_DWORD) &&
-                               (ext_selected[2] == 7))//Prevent user from misaligned dwords/bytes
-                    {
-                        block[ext_selected[0]].address -= 4;
-                    } else if (((block[ext_selected[0]].flags & FLAG_DWORD) == FLAG_WORD) &&
-                               (ext_selected[2] == 7))//Prevent user from misaligned dwords/bytes
-                    {
-                        block[ext_selected[0]].address -= 2;
-                    } else {
-                        block[ext_selected[0]].address -= (1 << (4 * (7 - ext_selected[2])));
-                    }
-                    if (block[ext_selected[0]].address < USER_MEM_BASE) {
-                        block[ext_selected[0]].address = USER_MEM_BASE;
-                    }
-                    if (block[ext_selected[0]].address > 0x09FFFFFF) {
-                        block[ext_selected[0]].address = 0x09FFFFFC;
-                    }
-                    if (cheat_saved)//Re-Update the std_val
-                    {
-                        switch (block[ext_selected[0]].flags & FLAG_DWORD) {
-                            case FLAG_BYTE:
-                                block[ext_selected[0]].std_val = *((unsigned char *) (block[ext_selected[0]].address));
-                                break;
-                            case FLAG_WORD:
-                                block[ext_selected[0]].std_val = *((unsigned short *) (block[ext_selected[0]].address));
-                                break;
-                            case FLAG_DWORD:
-                                block[ext_selected[0]].std_val = *((unsigned int *) (block[ext_selected[0]].address));
-                                break;
-                            default:
-                                block[block_total].flags |= FLAG_UWORD;
-                        }
-                    }
-                    break;
-                case 1:
-                    if (block[ext_selected[0]].flags & FLAG_FREEZE) {
-                        //Do nothing =o
-                        break;
-                    }
-                    block[ext_selected[0]].hak_val -= (1 << (4 * (7 - ext_selected[2])));
-                    break;
-                case 2:
-                    block[ext_selected[0]].hak_val -= dec_delta[ext_selected[2]];
-                    break;
-                case 3:
-                    block[ext_selected[0]].hak_val -= (1 << (8 * (ext_selected[2])));
-                    break;
-            }
-            menu_draw();
-            if (cheat_button_age_y < 12) cheat_button_age_y++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_y));
+            step_cheat_column(-1);
+            redraw_and_repeat_vertical();
         } else {
             cheat_button_age_y = 0;
         }
     } else {
+        unsigned int first_line = cheat[cheat_selected].block;
+        unsigned int last_line = (cheat[cheat_selected].block + cheat[cheat_selected].len) - 1;
+
         if (pad.Buttons & PSP_CTRL_UP) {
-            if (ext_selected[0] > cheat[cheat_selected].block) {
+            if (ext_selected[0] > first_line) {
                 ext_selected[0]--;
-            } else if (ext_selected[0] == cheat[cheat_selected].block) {
-                ext_selected[0] = (cheat[cheat_selected].block + cheat[cheat_selected].len) - 1;
+            } else if (ext_selected[0] == first_line) {
+                ext_selected[0] = last_line;
             }
-            menu_draw();
-            if (cheat_button_age_y < 12) cheat_button_age_y++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_y));
+            redraw_and_repeat_vertical();
         } else if (pad.Buttons & PSP_CTRL_DOWN) {
-            if (ext_selected[0] < ((cheat[cheat_selected].block + cheat[cheat_selected].len) - 1)) {
+            if (ext_selected[0] < last_line) {
                 ext_selected[0]++;
-            } else if (ext_selected[0] ==
-                       ((cheat[cheat_selected].block + cheat[cheat_selected].len) - 1)) {
-                ext_selected[0] = cheat[cheat_selected].block;
+            } else if (ext_selected[0] == last_line) {
+                ext_selected[0] = first_line;
             }
-            menu_draw();
-            if (cheat_button_age_y < 12) cheat_button_age_y++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_y));
+            redraw_and_repeat_vertical();
         } else {
             cheat_button_age_y = 0;
         }
@@ -211,99 +253,91 @@ void menu_input_edit_cheat(unsigned int pad_buttons) {
                 break;
             case 1:
                 if ((signed) ext_selected[2] == -1) {
-                    ext_selected[2] = 7;
+                    ext_selected[2] = LAST_HEX_DIGIT;
                     ext_selected[1]--;
                 }
                 break;
             case 2:
                 if ((signed) ext_selected[2] == -1) {
-                    ext_selected[2] = 7;
+                    ext_selected[2] = LAST_HEX_DIGIT;
                     ext_selected[1]--;
                 }
                 break;
             case 3:
                 if ((signed) ext_selected[2] == -1) {
-                    ext_selected[2] = 9;
+                    ext_selected[2] = LAST_DECIMAL_DIGIT;
                     ext_selected[1]--;
                 }
                 break;
         }
-        menu_draw();
-        if (cheat_button_age_x < 12) cheat_button_age_x++;
-        menu_key_delay(150000 - (10000 * cheat_button_age_x));
+        redraw_and_repeat_horizontal();
     } else if (pad.Buttons & PSP_CTRL_RIGHT) {
         ext_selected[2]++;
         switch (ext_selected[1]) {
             case 0:
-                if (ext_selected[2] > 7) {
+                if (ext_selected[2] > LAST_HEX_DIGIT) {
                     ext_selected[2] = 0;
                     ext_selected[1]++;
                 }
                 break;
             case 1:
-                if (ext_selected[2] > 7) {
+                if (ext_selected[2] > LAST_HEX_DIGIT) {
                     ext_selected[2] = 0;
                     ext_selected[1]++;
                 }
                 break;
             case 2:
-                if (ext_selected[2] > 9) {
+                if (ext_selected[2] > LAST_DECIMAL_DIGIT) {
                     ext_selected[2] = 0;
                     ext_selected[1]++;
                 }
                 break;
             case 3:
-                if (ext_selected[2] > 3) { ext_selected[2] = 3; }
+                if (ext_selected[2] > LAST_BYTE_INDEX) { ext_selected[2] = LAST_BYTE_INDEX; }
                 break;
         }
-        menu_draw();
-        if (cheat_button_age_x < 12) cheat_button_age_x++;
-        menu_key_delay(150000 - (10000 * cheat_button_age_x));
+        redraw_and_repeat_horizontal();
     } else {
         cheat_button_age_x = 0;
     }
 
-    if ((pad_buttons & PSP_CTRL_CIRCLE) && !(pad.Buttons & PSP_CTRL_CIRCLE)) {
+    if (menu_circle_released(pad_buttons)) {
         if (ext_selected[3]) {
             ext_selected[3] = 0;
-            menu_draw();
-            menu_key_delay(150000);
+            redraw_and_wait();
         } else {
             menu_clear_screen();
             ext_selected[0] = ext_selected[1] = ext_selected[2] = ext_selected[3] = 0;
             ext_menu = EXT_NONE;
             if (ext_opt == EDITOR_RETURN_SETTINGS) {
-                cheat_selected = 1;//Back on the "Add Empty Cheat?" row
+                cheat_selected = ADD_EMPTY_CHEAT_ROW;
             } else if (ext_opt) {
                 ext_selected[0] = ext_opt_arg;
                 menu_clear_screen();
                 ext_selected[1] = ext_selected[2] = ext_selected[3] = 0;
-                ext_menu = EXT_EDIT_CHEAT + ext_opt;//EDITOR_RETURN_SEARCH -> EXT_SEARCH, EDITOR_RETURN_DIFF_SEARCH -> EXT_DIFF_SEARCH
+                ext_menu = ext_menu_for_editor_return(ext_opt);
                 cheat_search = 1;
             }
             ext_opt = 0;
-            menu_draw();
-            menu_key_delay(150000);
+            redraw_and_wait();
             return;
         }
     }
 }
 
-// Show an error from a search step (aborts and successes need no message)
 static void search_report_error(int status) {
     if ((status == SEARCH_ERR_SPACE) || (status == SEARCH_ERR_OPEN)) {
-        LINE_CLEAR(33);
-        pspDebugScreenSetTextColor(0xFF0000FF);
+        LINE_CLEAR(HELP_LINE);
+        pspDebugScreenSetTextColor(COLOR_ERROR);
         if (status == SEARCH_ERR_SPACE) {
             pspDebugScreenPuts("ERROR: MemoryStick out of Space!");
         } else {
             pspDebugScreenPuts("ERROR: Search file missing or unreadable!");
         }
-        sceKernelDelayThread(3000000);
+        sceKernelDelayThread(ERROR_SCREEN_US);
     }
 }
 
-// LEFT/RIGHT on a result row turns the results page (100 at a time)
 static void search_page_keys(void) {
     unsigned int start = search_window_start;
 
@@ -316,142 +350,118 @@ static void search_page_keys(void) {
     } else {
         return;
     }
-    ext_selected[0] = 3;
-    menu_draw();
-    menu_key_delay(150000);
+    ext_selected[0] = SEARCH_ROW_FIRST_RESULT;
+    redraw_and_wait();
 }
 
-// Sub-menu 2: exact value search
+static void move_row_cursor(unsigned int last_row) {
+    if (pad.Buttons & PSP_CTRL_UP) {
+        if (ext_selected[0] > 0) {
+            ext_selected[0]--;
+        }
+        redraw_and_repeat_vertical();
+    } else if (pad.Buttons & PSP_CTRL_DOWN) {
+        if (ext_selected[0] < last_row) {
+            ext_selected[0]++;
+        }
+        redraw_and_repeat_vertical();
+    } else {
+        cheat_button_age_y = 0;
+    }
+}
+
+static unsigned int search_last_row(void) {
+    int has_undo_row = !!search_no;
+
+    return 1 + has_undo_row + search_window_count;
+}
+
+static void search_undo_last_step(void) {
+    if (search_no > 0) search_no--;
+    ext_selected[0] = SEARCH_ROW_VALUE;
+    search_window_load(0);
+}
+
+static void search_add_selected_result_as_cheat(void) {
+    unsigned int result = search_address[ext_selected[0] - SEARCH_ROW_FIRST_RESULT];
+
+    switch (search_history[0].flags & FLAG_DWORD) {
+        case FLAG_DWORD:
+            cheat_new(4, result - USER_MEM_UNCACHED, *((unsigned int *) (result & ~UNCACHED)));
+            break;
+        case FLAG_WORD:
+            cheat_new(2, result - USER_MEM_UNCACHED, *((unsigned short *) (result & ~UNCACHED)));
+            break;
+        case FLAG_BYTE:
+            cheat_new(1, result - USER_MEM_UNCACHED, *((unsigned char *) (result & ~UNCACHED)));
+            break;
+        default:
+            break;
+    }
+}
+
+static void search_open_new_cheat_in_editor(unsigned char editor_return) {
+    ext_opt_arg = ext_selected[0];
+    menu_clear_screen();
+    ext_selected[1] = ext_selected[2] = ext_selected[3] = 0;
+    ext_selected[0] = cheat[cheat_total - 1].block;
+    cheat_selected = cheat_total - 1;
+    ext_menu = EXT_EDIT_CHEAT;
+    ext_opt = editor_return;
+    redraw_and_wait();
+}
+
+static void search_add_result_and_edit(unsigned char editor_return) {
+    search_add_selected_result_as_cheat();
+    search_open_new_cheat_in_editor(editor_return);
+}
+
 void menu_input_edit_search(unsigned int pad_buttons) {
     if (pad.Buttons & PSP_CTRL_SELECT) {
-        copy_menu = 1;
-        menu_draw();
-        menu_key_delay(150000);
+        open_copy_menu();
     }
     if (pad.Buttons & PSP_CTRL_SQUARE) {
-        if (search_no == 0)//Don't allow the user to change type later on!!!
-        {
-            switch (search_history[0].flags & FLAG_DWORD) {
-                case FLAG_BYTE:
-                    search_history[0].flags = (search_history[0].flags & ~FLAG_DWORD) | FLAG_WORD;
-                    break;
-                case FLAG_WORD:
-                    search_history[0].flags = (search_history[0].flags & ~FLAG_DWORD) | FLAG_DWORD;
-                    break;
-                case FLAG_DWORD:
-                    search_history[0].flags = (search_history[0].flags & ~FLAG_DWORD) | FLAG_BYTE;
-                    break;
-            }
+        int value_type_locked = (search_no != 0);
+
+        if (!value_type_locked) {
+            search_history[0].flags = cycle_value_width(search_history[0].flags);
         }
-        menu_draw();
-        menu_key_delay(150000);
+        redraw_and_wait();
     }
     if (pad.Buttons & PSP_CTRL_CROSS) {
-        if (ext_selected[0] == 0) {
+        if (ext_selected[0] == SEARCH_ROW_VALUE) {
             ext_selected[3] = !ext_selected[3];
-        } else if (ext_selected[0] == 1) {
-            //Record the step, then run it (first step scans RAM, later steps refine the last file)
+        } else if (ext_selected[0] == SEARCH_ROW_RUN) {
             search_history_push(SEARCH_MODE_EXACT);
-            ext_selected[0] = 0;
+            ext_selected[0] = SEARCH_ROW_VALUE;
             search_report_error(search_step(SEARCH_MODE_EXACT, search_history[0].flags,
                                             search_history[0].hak_val, 0));
             search_window_load(0);
-        } else if (ext_selected[0] == 2) {
-            //Undo the last step
-            if (search_no > 0) search_no--;
-            ext_selected[0] = 0;
-            search_window_load(0);
+        } else if (ext_selected[0] == SEARCH_ROW_UNDO) {
+            search_undo_last_step();
         } else {
-            //Add the single cheat
-            switch (search_history[0].flags & FLAG_DWORD) {
-                case FLAG_DWORD:
-                    cheat_new(4, search_address[ext_selected[0] - 3] - USER_MEM_UNCACHED,
-                             *((unsigned int *) (search_address[ext_selected[0] - 3] & ~UNCACHED)));
-                    break;
-                case FLAG_WORD:
-                    cheat_new(2, search_address[ext_selected[0] - 3] - USER_MEM_UNCACHED,
-                             *((unsigned short *) (search_address[ext_selected[0] - 3] & ~UNCACHED)));
-                    break;
-                case FLAG_BYTE:
-                    cheat_new(1, search_address[ext_selected[0] - 3] - USER_MEM_UNCACHED,
-                             *((unsigned char *) (search_address[ext_selected[0] - 3] & ~UNCACHED)));
-                    break;
-                default:
-                    break;
-            }
-
-            //Switch to the cheat editor
-            ext_opt_arg = ext_selected[0];
-            menu_clear_screen();
-            ext_selected[1] = ext_selected[2] = ext_selected[3] = 0;
-            ext_selected[0] = cheat[cheat_total - 1].block;
-            cheat_selected = cheat_total - 1;
-            ext_menu = EXT_EDIT_CHEAT;
-            ext_opt = EDITOR_RETURN_SEARCH;
-            menu_draw();
-            menu_key_delay(150000);
+            search_add_result_and_edit(EDITOR_RETURN_SEARCH);
         }
 
         menu_clear_screen();
-        menu_draw();
-        menu_key_delay(150000);
+        redraw_and_wait();
     }
 
     if (ext_selected[3]) {
         if (pad.Buttons & PSP_CTRL_UP) {
-            switch (ext_selected[1]) {
-                case 0:
-                    search_history[0].hak_val += (1 << (4 * (7 - ext_selected[2])));
-                    break;
-                case 1:
-                    search_history[0].hak_val += dec_delta[ext_selected[2]];
-                    break;
-                case 2:
-                    search_history[0].hak_val += (1 << (8 * (ext_selected[2])));
-                    break;
-            }
-            menu_draw();
-            if (cheat_button_age_y < 12) cheat_button_age_y++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_y));
+            step_hak_val(&search_history[0], (enum ValueField) ext_selected[1], 1);
+            redraw_and_repeat_vertical();
         } else if (pad.Buttons & PSP_CTRL_DOWN) {
-            switch (ext_selected[1]) {
-                case 0:
-                    search_history[0].hak_val -= (1 << (4 * (7 - ext_selected[2])));
-                    break;
-                case 1:
-                    search_history[0].hak_val -= dec_delta[ext_selected[2]];
-                    break;
-                case 2:
-                    search_history[0].hak_val -= (1 << (8 * (ext_selected[2])));
-                    break;
-            }
-            menu_draw();
-            if (cheat_button_age_y < 12) cheat_button_age_y++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_y));
+            step_hak_val(&search_history[0], (enum ValueField) ext_selected[1], -1);
+            redraw_and_repeat_vertical();
         } else {
             cheat_button_age_y = 0;
         }
     } else {
-        if (pad.Buttons & PSP_CTRL_UP) {
-            if (ext_selected[0] > 0) {
-                ext_selected[0]--;
-            }
-            menu_draw();
-            if (cheat_button_age_y < 12) cheat_button_age_y++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_y));
-        } else if (pad.Buttons & PSP_CTRL_DOWN) {
-            if (ext_selected[0] < (1 + (!!search_no) + search_window_count)) {
-                ext_selected[0]++;
-            }
-            menu_draw();
-            if (cheat_button_age_y < 12) cheat_button_age_y++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_y));
-        } else {
-            cheat_button_age_y = 0;
-        }
+        move_row_cursor(search_last_row());
     }
 
-    if (ext_selected[0] == 0) {
+    if (ext_selected[0] == SEARCH_ROW_VALUE) {
         if (pad.Buttons & PSP_CTRL_LEFT) {
             ext_selected[2]--;
             switch (ext_selected[1]) {
@@ -460,193 +470,117 @@ void menu_input_edit_search(unsigned int pad_buttons) {
                     break;
                 case 1:
                     if ((signed) ext_selected[2] == -1) {
-                        ext_selected[2] = 7;
+                        ext_selected[2] = LAST_HEX_DIGIT;
                         ext_selected[1]--;
                     }
                     break;
                 case 2:
                     if ((signed) ext_selected[2] == -1) {
-                        ext_selected[2] = 9;
+                        ext_selected[2] = LAST_DECIMAL_DIGIT;
                         ext_selected[1]--;
                     }
                     break;
             }
-            menu_draw();
-            if (cheat_button_age_x < 12) cheat_button_age_x++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_x));
+            redraw_and_repeat_horizontal();
         } else if (pad.Buttons & PSP_CTRL_RIGHT) {
             ext_selected[2]++;
             switch (ext_selected[1]) {
                 case 0:
-                    if (ext_selected[2] > 7) {
+                    if (ext_selected[2] > LAST_HEX_DIGIT) {
                         ext_selected[2] = 0;
                         ext_selected[1]++;
                     }
                     break;
                 case 1:
-                    if (ext_selected[2] > 9) {
+                    if (ext_selected[2] > LAST_DECIMAL_DIGIT) {
                         ext_selected[2] = 0;
                         ext_selected[1]++;
                     }
                     break;
                 case 2:
-                    if (ext_selected[2] > 3) { ext_selected[2] = 3; }
+                    if (ext_selected[2] > LAST_BYTE_INDEX) { ext_selected[2] = LAST_BYTE_INDEX; }
                     break;
             }
-            menu_draw();
-            if (cheat_button_age_x < 12) cheat_button_age_x++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_x));
+            redraw_and_repeat_horizontal();
         } else {
             cheat_button_age_x = 0;
         }
-    } else if (ext_selected[0] >= 3) {
+    } else if (ext_selected[0] >= SEARCH_ROW_FIRST_RESULT) {
         search_page_keys();
     }
 
-    if ((pad_buttons & PSP_CTRL_CIRCLE) && !(pad.Buttons & PSP_CTRL_CIRCLE)) {
+    if (menu_circle_released(pad_buttons)) {
         if (ext_selected[3]) {
             ext_selected[3] = 0;
-            menu_draw();
-            menu_key_delay(150000);
-        } else//Search has been aborted!
-        {
-            //Do we need to act like the search didn't even happen???
-            if (search_no == 0) {
+            redraw_and_wait();
+        } else {
+            int no_step_run_yet = (search_no == 0);
+
+            if (no_step_run_yet) {
                 cheat_search = 0;
             }
 
-            //Go back
             cheat_selected = 0;
-            menu_clear_screen();
-            ext_selected[0] = ext_selected[1] = ext_selected[2] = ext_selected[3] = 0;
-            ext_menu = EXT_NONE;
-            ext_opt = 0;
-            menu_draw();
-            menu_key_delay(150000);
+            close_ext_menu();
             return;
         }
     }
 }
 
-// Sub-menu 3: unknown value (difference) search and its results
+static int search_mode_uses_value(void) {
+    return search_mode >= FIRST_VALUE_SEARCH_MODE;
+}
+
+static void step_diff_search_column(int direction) {
+    if (ext_selected[1] == 0) {
+        if (direction > 0) {
+            if (search_mode < LAST_UNKNOWN_SEARCH_MODE) search_mode++;
+        } else {
+            if (search_mode > 0) search_mode--;
+        }
+        return;
+    }
+    step_hak_val(&search_history[0], (enum ValueField) (ext_selected[1] - 1), direction);
+}
+
 void menu_input_edit_diff_search(unsigned int pad_buttons) {
     if (pad.Buttons & PSP_CTRL_SELECT) {
-        copy_menu = 1;
-        menu_draw();
-        menu_key_delay(150000);
+        open_copy_menu();
     }
     if (pad.Buttons & PSP_CTRL_CROSS) {
-        if (ext_selected[0] == 0) {
+        if (ext_selected[0] == SEARCH_ROW_VALUE) {
             ext_selected[3] = !ext_selected[3];
-        } else if (ext_selected[0] == 1) {
-            //Record the step, then run it (first step compares the RAM dump, later steps refine)
+        } else if (ext_selected[0] == SEARCH_ROW_RUN) {
             search_history_push(search_mode);
-            ext_selected[0] = 0;
+            ext_selected[0] = SEARCH_ROW_VALUE;
             search_report_error(search_step(search_mode, search_history[0].flags,
                                             search_history[0].hak_val, 1));
             search_window_load(0);
-        } else if (ext_selected[0] == 2) {
-            //Undo the last step
-            if (search_no > 0) search_no--;
-            ext_selected[0] = 0;
-            search_window_load(0);
+        } else if (ext_selected[0] == SEARCH_ROW_UNDO) {
+            search_undo_last_step();
         } else {
-            //Add the single cheat
-            switch (search_history[0].flags & FLAG_DWORD) {
-                case FLAG_DWORD:
-                    cheat_new(4, search_address[ext_selected[0] - 3] - USER_MEM_UNCACHED,
-                             *((unsigned int *) (search_address[ext_selected[0] - 3] & ~UNCACHED)));
-                    break;
-                case FLAG_WORD:
-                    cheat_new(2, search_address[ext_selected[0] - 3] - USER_MEM_UNCACHED,
-                             *((unsigned short *) (search_address[ext_selected[0] - 3] & ~UNCACHED)));
-                    break;
-                case FLAG_BYTE:
-                    cheat_new(1, search_address[ext_selected[0] - 3] - USER_MEM_UNCACHED,
-                             *((unsigned char *) (search_address[ext_selected[0] - 3] & ~UNCACHED)));
-                    break;
-                default:
-                    break;
-            }
-
-            //Switch to the cheat editor
-            ext_opt_arg = ext_selected[0];
-            menu_clear_screen();
-            ext_selected[1] = ext_selected[2] = ext_selected[3] = 0;
-            ext_selected[0] = cheat[cheat_total - 1].block;
-            cheat_selected = cheat_total - 1;
-            ext_menu = EXT_EDIT_CHEAT;
-            ext_opt = EDITOR_RETURN_DIFF_SEARCH;
-            menu_draw();
-            menu_key_delay(150000);
+            search_add_result_and_edit(EDITOR_RETURN_DIFF_SEARCH);
         }
 
         menu_clear_screen();
-        menu_draw();
-        menu_key_delay(150000);
+        redraw_and_wait();
     }
 
     if (ext_selected[3]) {
         if (pad.Buttons & PSP_CTRL_UP) {
-            switch (ext_selected[1]) {
-                case 0:
-                    if (search_mode < 5) search_mode++;
-                    break;
-                case 1:
-                    search_history[0].hak_val += (1 << (4 * (7 - ext_selected[2])));
-                    break;
-                case 2:
-                    search_history[0].hak_val += dec_delta[ext_selected[2]];
-                    break;
-                case 3:
-                    search_history[0].hak_val += (1 << (8 * (ext_selected[2])));
-                    break;
-            }
-            menu_draw();
-            if (cheat_button_age_y < 12) cheat_button_age_y++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_y));
+            step_diff_search_column(1);
+            redraw_and_repeat_vertical();
         } else if (pad.Buttons & PSP_CTRL_DOWN) {
-            switch (ext_selected[1]) {
-                case 0:
-                    if (search_mode > 0) search_mode--;
-                    break;
-                case 1:
-                    search_history[0].hak_val -= (1 << (4 * (7 - ext_selected[2])));
-                    break;
-                case 2:
-                    search_history[0].hak_val -= dec_delta[ext_selected[2]];
-                    break;
-                case 3:
-                    search_history[0].hak_val -= (1 << (8 * (ext_selected[2])));
-                    break;
-            }
-            menu_draw();
-            if (cheat_button_age_y < 12) cheat_button_age_y++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_y));
+            step_diff_search_column(-1);
+            redraw_and_repeat_vertical();
         } else {
             cheat_button_age_y = 0;
         }
     } else {
-        if (pad.Buttons & PSP_CTRL_UP) {
-            if (ext_selected[0] > 0) {
-                ext_selected[0]--;
-            }
-            menu_draw();
-            if (cheat_button_age_y < 12) cheat_button_age_y++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_y));
-        } else if (pad.Buttons & PSP_CTRL_DOWN) {
-            if (ext_selected[0] < (1 + (!!search_no) + search_window_count)) {
-                ext_selected[0]++;
-            }
-            menu_draw();
-            if (cheat_button_age_y < 12) cheat_button_age_y++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_y));
-        } else {
-            cheat_button_age_y = 0;
-        }
+        move_row_cursor(search_last_row());
     }
 
-    if (ext_selected[0] == 0) {
+    if (ext_selected[0] == SEARCH_ROW_VALUE) {
         if (pad.Buttons & PSP_CTRL_LEFT) {
             ext_selected[2]--;
             switch (ext_selected[1]) {
@@ -661,23 +595,21 @@ void menu_input_edit_diff_search(unsigned int pad_buttons) {
                     break;
                 case 2:
                     if ((signed) ext_selected[2] == -1) {
-                        ext_selected[2] = 7;
+                        ext_selected[2] = LAST_HEX_DIGIT;
                         ext_selected[1]--;
                     }
                     break;
                 case 3:
                     if ((signed) ext_selected[2] == -1) {
-                        ext_selected[2] = 9;
+                        ext_selected[2] = LAST_DECIMAL_DIGIT;
                         ext_selected[1]--;
                     }
                     break;
             }
-            menu_draw();
-            if (cheat_button_age_x < 12) cheat_button_age_x++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_x));
+            redraw_and_repeat_horizontal();
         } else if (pad.Buttons & PSP_CTRL_RIGHT) {
             ext_selected[2]++;
-            if (search_mode < 4) {
+            if (!search_mode_uses_value()) {
                 ext_selected[2] = 0;
             } else {
                 switch (ext_selected[1]) {
@@ -688,291 +620,238 @@ void menu_input_edit_diff_search(unsigned int pad_buttons) {
                         }
                         break;
                     case 1:
-                        if (ext_selected[2] > 7) {
+                        if (ext_selected[2] > LAST_HEX_DIGIT) {
                             ext_selected[2] = 0;
                             ext_selected[1]++;
                         }
                         break;
                     case 2:
-                        if (ext_selected[2] > 9) {
+                        if (ext_selected[2] > LAST_DECIMAL_DIGIT) {
                             ext_selected[2] = 0;
                             ext_selected[1]++;
                         }
                         break;
                     case 3:
-                        if (ext_selected[2] > 3) { ext_selected[2] = 3; }
+                        if (ext_selected[2] > LAST_BYTE_INDEX) { ext_selected[2] = LAST_BYTE_INDEX; }
                         break;
                 }
             }
-            menu_draw();
-            if (cheat_button_age_x < 12) cheat_button_age_x++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_x));
+            redraw_and_repeat_horizontal();
         } else {
             cheat_button_age_x = 0;
         }
-    } else if (ext_selected[0] >= 3) {
+    } else if (ext_selected[0] >= SEARCH_ROW_FIRST_RESULT) {
         search_page_keys();
     }
 
-    if ((pad_buttons & PSP_CTRL_CIRCLE) && !(pad.Buttons & PSP_CTRL_CIRCLE)) {
+    if (menu_circle_released(pad_buttons)) {
         if (ext_selected[3]) {
             ext_selected[3] = 0;
-            menu_draw();
-            menu_key_delay(150000);
+            redraw_and_wait();
         } else {
-            //Go back
-            menu_clear_screen();
-            ext_selected[0] = ext_selected[1] = ext_selected[2] = ext_selected[3] = 0;
-            ext_menu = EXT_NONE;
-            ext_opt = 0;
-            menu_draw();
-            menu_key_delay(150000);
+            close_ext_menu();
             return;
         }
     }
 }
 
 
-// Sub-menu 4: text search
-void menu_input_edit_text_search(unsigned int pad_buttons) {
-    unsigned int counter = 0;
-    unsigned int scounter = 0;
-
-    if (pad.Buttons & PSP_CTRL_SELECT) {
-        copy_menu = 1;
-        menu_draw();
-        menu_key_delay(150000);
+// Lowercase letters are skipped: the text search upper-cases memory before comparing.
+static unsigned char next_search_char(unsigned char letter) {
+    letter++;
+    switch (letter) {
+        case 0x01:
+            return ' ';
+        case '!':
+            return 'A';
+        case '[':
+            return '0';
+        case ':':
+            return '!';
+        case '0':
+            return ':';
+        case 'A':
+            return '[';
+        case 'a':
+            return '{';
+        case 0x7F:
+            return ' ';
     }
+    return letter;
+}
 
-    if (pad.Buttons & PSP_CTRL_CROSS) {
-        if (ext_selected[0] == 0) {
-            ext_selected[3] = !ext_selected[3];
-        } else if (ext_selected[0] == 1) {
-            //Move the cursor back
-            ext_selected[0] = 0;
+static unsigned char previous_search_char(unsigned char letter) {
+    letter--;
+    switch (letter) {
+        case 0xFF:
+            return '~';
+        case 'z':
+            return '`';
+        case 'Z':
+            return '@';
+        case '9':
+            return '/';
+        case ' ':
+            return '9';
+        case '/':
+            return 'Z';
+        case '@':
+            return ' ';
+        case 0x1F:
+            return '~';
+    }
+    return letter;
+}
 
-            //Setup the variables
-            search_result_counter = 0;
+static int text_search_aborted(unsigned int address) {
+    if (!cheat_pause) sceKernelDelayThread(TEXT_SEARCH_PROGRESS_PAUSE_US);
 
-            //Search!
-            counter = START_ADDRESS;
+    LINE_CLEAR(HELP_LINE);
+    pspDebugScreenSetTextColor(COLOR_HELP);
+    snprintf(buffer, sizeof(buffer), "Searching = %02d%%; Hold () to Abort",
+            (address - START_ADDRESS) / ((END_ADDRESS - START_ADDRESS) / 100));
+    pspDebugScreenPuts(buffer);
 
-            //Helper
-            while (counter < END_ADDRESS) {
-                //Helper
-                if (!((counter - START_ADDRESS) & 0xFFFF)) {
-                    if (!cheat_pause) sceKernelDelayThread(1500);
+    sceCtrlPeekBufferPositive(&pad, 1);
 
-                    LINE_CLEAR(33);
-                    pspDebugScreenSetTextColor(0xFFFF8000);
-                    snprintf(buffer, sizeof(buffer), "Searching = %02d%%; Hold () to Abort",
-                            (counter - START_ADDRESS) / ((END_ADDRESS - START_ADDRESS) / 100));
-                    pspDebugScreenPuts(buffer);
+    if (pad.Buttons & PSP_CTRL_CIRCLE) {
+        LINE_CLEAR(HELP_LINE);
+        pspDebugScreenSetTextColor(COLOR_HELP);
+        pspDebugScreenPuts("Search Aborted");
 
-                    sceCtrlPeekBufferPositive(&pad, 1);
+        do {
+            sceKernelDelayThread(TEXT_SEARCH_ABORT_POLL_US);
+            sceCtrlPeekBufferPositive(&pad, 1);
+        } while (pad.Buttons & PSP_CTRL_CIRCLE);
+        return 1;
+    }
+    return 0;
+}
 
-                    if (pad.Buttons & PSP_CTRL_CIRCLE) {
-                        LINE_CLEAR(33);
-                        pspDebugScreenSetTextColor(0xFFFF8000);
-                        pspDebugScreenPuts("Search Aborted");
+static void text_search_scan_memory(void) {
+    unsigned int address = START_ADDRESS;
+    unsigned int matched_length;
 
-                        do {
-                            sceKernelDelayThread(150000);
-                            sceCtrlPeekBufferPositive(&pad, 1);
-                        } while (pad.Buttons & PSP_CTRL_CIRCLE);
+    search_result_counter = 0;
+
+    while (address < END_ADDRESS) {
+        if (!((address - START_ADDRESS) & TEXT_SEARCH_PROGRESS_MASK)) {
+            if (text_search_aborted(address)) break;
+        }
+
+        matched_length = 0;
+        while (matched_length < TEXT_SEARCH_MAX_LENGTH) {
+            if (address + matched_length <= (END_ADDRESS - 1)) {
+                unsigned char memory_letter = *((unsigned char *) (address + matched_length));
+                if ((memory_letter >= 'a') && (memory_letter <= 'z')) memory_letter -= 'a' - 'A';
+                if (memory_letter == (unsigned char) file_buffer[matched_length]) {
+                    matched_length++;
+                    if (!file_buffer[matched_length + 1]) {
+                        search_address[search_result_counter] = address;
+                        search_result_counter++;
                         break;
                     }
-                }
-
-                //Check
-                scounter = 0;
-                while (scounter < 50) {
-                    if (counter + scounter <= 0x49FFFFFF) {
-                        unsigned char temp_letter = *((unsigned char *) (counter + scounter));
-                        if ((temp_letter >= 0x61) && (temp_letter <= 0x7A)) temp_letter -= 0x20;
-                        if (temp_letter == (unsigned char) file_buffer[scounter]) {
-                            scounter++;
-                            if (!file_buffer[scounter + 1]) {
-                                //Add it
-                                search_address[search_result_counter] = counter;
-                                search_result_counter++;
-                                break;
-                            }
-                        } else {
-                            if (scounter == 0) {
-                                scounter = 1;
-                            }
-                            break;
-                        }
-                    } else {
-                        scounter++;
-                        break;
+                } else {
+                    if (matched_length == 0) {
+                        matched_length = 1;
                     }
+                    break;
                 }
-
-                counter += scounter;
-
-                if (search_result_counter == 100) break;
+            } else {
+                matched_length++;
+                break;
             }
         }
 
-        //Text results are a single page held in search_address[]
+        address += matched_length;
+
+        if (search_result_counter == SEARCH_WINDOW) break;
+    }
+}
+
+void menu_input_edit_text_search(unsigned int pad_buttons) {
+    if (pad.Buttons & PSP_CTRL_SELECT) {
+        open_copy_menu();
+    }
+
+    if (pad.Buttons & PSP_CTRL_CROSS) {
+        if (ext_selected[0] == TEXT_ROW_VALUE) {
+            ext_selected[3] = !ext_selected[3];
+        } else if (ext_selected[0] == TEXT_ROW_RUN) {
+            ext_selected[0] = TEXT_ROW_VALUE;
+            text_search_scan_memory();
+        }
+
         search_window_start = 0;
         search_window_count = ((search_result_counter > SEARCH_WINDOW) ? SEARCH_WINDOW : search_result_counter);
 
         menu_clear_screen();
-        menu_draw();
-        menu_key_delay(150000);
+        redraw_and_wait();
     }
 
     if (ext_selected[3]) {
         if (pad.Buttons & PSP_CTRL_UP) {
-            file_buffer[ext_selected[2]]++;
-            switch (file_buffer[ext_selected[2]]) {
-                case 0x01:
-                    file_buffer[ext_selected[2]] = 0x20;
-                    break;
-                case 0x21:
-                    file_buffer[ext_selected[2]] = 0x41;
-                    break;
-                case 0x5B:
-                    file_buffer[ext_selected[2]] = 0x30;
-                    break;
-                case 0x3A:
-                    file_buffer[ext_selected[2]] = 0x21;
-                    break;
-                case 0x30:
-                    file_buffer[ext_selected[2]] = 0x3A;
-                    break;
-                case 0x41:
-                    file_buffer[ext_selected[2]] = 0x5B;
-                    break;
-                case 0x61:
-                    file_buffer[ext_selected[2]] = 0x7B;
-                    break;
-                case 0x7F:
-                    file_buffer[ext_selected[2]] = 0x20;
-                    break;
-            }
-
-            menu_draw();
-            if (cheat_button_age_y < 12) cheat_button_age_y++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_y));
+            file_buffer[ext_selected[2]] = next_search_char(file_buffer[ext_selected[2]]);
+            redraw_and_repeat_vertical();
         } else if (pad.Buttons & PSP_CTRL_DOWN) {
-            file_buffer[ext_selected[2]]--;
-            switch (file_buffer[ext_selected[2]]) {
-                case 0xFF:
-                    file_buffer[ext_selected[2]] = 0x7E;
-                    break;
-                case 0x7A:
-                    file_buffer[ext_selected[2]] = 0x60;
-                    break;
-                case 0x5A:
-                    file_buffer[ext_selected[2]] = 0x40;
-                    break;
-                case 0x39:
-                    file_buffer[ext_selected[2]] = 0x2F;
-                    break;
-                case 0x20:
-                    file_buffer[ext_selected[2]] = 0x39;
-                    break;
-                case 0x2F:
-                    file_buffer[ext_selected[2]] = 0x5A;
-                    break;
-                case 0x40:
-                    file_buffer[ext_selected[2]] = 0x20;
-                    break;
-                case 0x1F:
-                    file_buffer[ext_selected[2]] = 0x7E;
-                    break;
-            }
-            menu_draw();
-            if (cheat_button_age_y < 12) cheat_button_age_y++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_y));
+            file_buffer[ext_selected[2]] = previous_search_char(file_buffer[ext_selected[2]]);
+            redraw_and_repeat_vertical();
         } else {
             cheat_button_age_y = 0;
         }
     } else {
-        if (pad.Buttons & PSP_CTRL_UP) {
-            if (ext_selected[0] > 0) {
-                ext_selected[0]--;
-            }
-            menu_draw();
-            if (cheat_button_age_y < 12) cheat_button_age_y++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_y));
-        } else if (pad.Buttons & PSP_CTRL_DOWN) {
-            if (ext_selected[0] < (1 + (search_result_counter > 100 ? 100 : search_result_counter))) {
-                ext_selected[0]++;
-            }
-            menu_draw();
-            if (cheat_button_age_y < 12) cheat_button_age_y++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_y));
-        } else {
-            cheat_button_age_y = 0;
-        }
+        unsigned int shown_results = (search_result_counter > SEARCH_WINDOW) ? SEARCH_WINDOW : search_result_counter;
+
+        move_row_cursor(1 + shown_results);
     }
 
-    if (ext_selected[0] == 0) {
+    if (ext_selected[0] == TEXT_ROW_VALUE) {
         if (pad.Buttons & PSP_CTRL_SQUARE) {
-            memset(&file_buffer[ext_selected[2] + 1], 0, 49 - ext_selected[2]);
+            memset(&file_buffer[ext_selected[2] + 1], 0, (TEXT_SEARCH_MAX_LENGTH - 1) - ext_selected[2]);
             menu_draw();
         }
 
         if (pad.Buttons & PSP_CTRL_LEFT) {
             ext_selected[2]--;
             if ((signed) ext_selected[2] == -1) { ext_selected[2] = 0; }
-            menu_draw();
-            if (cheat_button_age_x < 12) cheat_button_age_x++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_x));
+            redraw_and_repeat_horizontal();
         } else if (pad.Buttons & PSP_CTRL_RIGHT) {
             ext_selected[2]++;
-            if (ext_selected[2] == 50) { ext_selected[2] = 49; }
+            if (ext_selected[2] == TEXT_SEARCH_MAX_LENGTH) { ext_selected[2] = TEXT_SEARCH_MAX_LENGTH - 1; }
             if (file_buffer[ext_selected[2]] == 0x00) file_buffer[ext_selected[2]] = 'A';
-            menu_draw();
-            if (cheat_button_age_x < 12) cheat_button_age_x++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_x));
+            redraw_and_repeat_horizontal();
         } else {
             cheat_button_age_x = 0;
         }
-    } else if (ext_selected[0] >= 2) {
+    } else if (ext_selected[0] >= TEXT_ROW_FIRST_RESULT) {
+        unsigned int *result = &search_address[ext_selected[0] - TEXT_ROW_FIRST_RESULT];
+
         if (pad.Buttons & PSP_CTRL_LEFT) {
-            search_address[ext_selected[0] - 2]--;
-            if (search_address[ext_selected[0] - 2] < START_ADDRESS) {
-                search_address[ext_selected[0] - 2] = START_ADDRESS;
+            (*result)--;
+            if (*result < START_ADDRESS) {
+                *result = START_ADDRESS;
             }
 
-            menu_draw();
-            if (cheat_button_age_x < 12) cheat_button_age_x++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_x));
+            redraw_and_repeat_horizontal();
         } else if (pad.Buttons & PSP_CTRL_RIGHT) {
-            search_address[ext_selected[0] - 2]++;
-            if (search_address[ext_selected[0] - 2] >= END_ADDRESS) {
-                search_address[ext_selected[0] - 2] = 0x49FFFFFF;
+            (*result)++;
+            if (*result >= END_ADDRESS) {
+                *result = END_ADDRESS - 1;
             }
 
-            menu_draw();
-            if (cheat_button_age_x < 12) cheat_button_age_x++;
-            menu_key_delay(150000 - (10000 * cheat_button_age_x));
+            redraw_and_repeat_horizontal();
         } else {
             cheat_button_age_x = 0;
         }
     }
 
-    if ((pad_buttons & PSP_CTRL_CIRCLE) && !(pad.Buttons & PSP_CTRL_CIRCLE)) {
+    if (menu_circle_released(pad_buttons)) {
         if (ext_selected[3]) {
             ext_selected[3] = 0;
-            menu_draw();
-            menu_key_delay(150000);
-        } else//Search has been aborted!
-        {
-            //Go back
+            redraw_and_wait();
+        } else {
             cheat_selected = 0;
-            menu_clear_screen();
-            ext_selected[0] = ext_selected[1] = ext_selected[2] = ext_selected[3] = 0;
-            ext_menu = EXT_NONE;
-            ext_opt = 0;
-            menu_draw();
-            menu_key_delay(150000);
+            close_ext_menu();
             return;
         }
     }

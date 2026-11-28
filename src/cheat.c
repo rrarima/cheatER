@@ -5,7 +5,10 @@
 
 #include "cheat.h"
 
-//Globals
+#define FREEZE_MARK '_'
+#define POINTER_MARK 0xFFFFFFFF
+#define POINTER_NOT_SEEN_YET 0xFFFFFFFF
+#define WRITES_AFTER_TOGGLE_WITHOUT_HZ 2
 
 unsigned int block_total = 0;
 unsigned int cheat_total = 0;
@@ -18,15 +21,14 @@ unsigned char cheat_flash = 0;
 unsigned int cheat_no = 0;
 unsigned char cheat_real_default = 1;
 
-//Cheat handler
-unsigned int char2hex(unsigned char *data, unsigned int *type) {
+unsigned int char2hex(unsigned char *data, unsigned int *digit_count) {
     unsigned int dword = 0;
     unsigned int power = 0;
 
     while (power < 8) {
         switch (data[power]) {
-            case '_':
-                break;//Freeze cheat
+            case FREEZE_MARK:
+                break;
             case '0':
                 dword |= 0 * (1 << (4 * (7 - power)));
                 break;
@@ -83,14 +85,14 @@ unsigned int char2hex(unsigned char *data, unsigned int *type) {
                 break;
             default:
                 dword >>= 4 * (8 - power);
-                *type = power;
+                *digit_count = power;
                 return dword;
         }
 
         power++;
     }
 
-    *type = 8;
+    *digit_count = 8;
     return dword;
 }
 
@@ -144,9 +146,18 @@ void cheat_new(unsigned char size, unsigned int address, unsigned int value) {
     }
 }
 
+static void add_pointer_line(unsigned int pointer_value) {
+    block[block_total].flags = FLAG_DMA | FLAG_DWORD;
+    block[block_total].address = POINTER_MARK;
+    block[block_total].hak_val = pointer_value;
+    block[block_total].std_val = POINTER_NOT_SEEN_YET;
+    block_total++;
+}
+
 int cheat_new_pointer(const char *name, unsigned int base, const unsigned int *chain, unsigned int chain_len,
                       unsigned int last, unsigned int value) {
     unsigned int i;
+    unsigned int value_line_address = last + USER_MEM_BASE;
 
     if ((cheat_total + 1 >= BLOCK_MAX) || (block_total + chain_len + 2 >= BLOCK_MAX)) return 0;
 
@@ -155,25 +166,14 @@ int cheat_new_pointer(const char *name, unsigned int base, const unsigned int *c
     cheat[cheat_total].len = chain_len + 2;
     snprintf((char *) cheat[cheat_total].name, sizeof(cheat[cheat_total].name), "%s", name);
 
-    //The base pointer line. std_val 0xFFFFFFFF means "never seen", so the first ON reads the OFF values.
-    block[block_total].flags = FLAG_DMA | FLAG_DWORD;
-    block[block_total].address = 0xFFFFFFFF;
-    block[block_total].hak_val = cheat_real_default ? base : (base - USER_MEM_BASE);
-    block[block_total].std_val = 0xFFFFFFFF;
-    block_total++;
+    add_pointer_line(cheat_real_default ? base : (base - USER_MEM_BASE));
 
-    //One chained pointer line per extra level
     for (i = 0; i < chain_len; i++) {
-        block[block_total].flags = FLAG_DMA | FLAG_DWORD;
-        block[block_total].address = 0xFFFFFFFF;
-        block[block_total].hak_val = chain[i];
-        block[block_total].std_val = 0xFFFFFFFF;
-        block_total++;
+        add_pointer_line(chain[i]);
     }
 
-    //The value line: an offset from the last pointer
     block[block_total].flags = FLAG_DWORD;
-    block[block_total].address = last + USER_MEM_BASE;
+    block[block_total].address = value_line_address;
     block[block_total].hak_val = value;
     block[block_total].std_val = value;
     block_total++;
@@ -183,8 +183,8 @@ int cheat_new_pointer(const char *name, unsigned int base, const unsigned int *c
 }
 
 unsigned int block_add(int fd, unsigned char *data) {
-    unsigned int type;
-    unsigned int offset;
+    unsigned int digit_count;
+    unsigned int value_start;
     unsigned char hex[8];
 
     if (block_total != BLOCK_MAX) {
@@ -193,26 +193,26 @@ unsigned int block_add(int fd, unsigned char *data) {
         sceIoLseek(fd, 1, SEEK_CUR);
         sceIoRead(fd, hex, 8);
 
-        block[block_total].address = char2hex(hex, &type);
+        block[block_total].address = char2hex(hex, &digit_count);
 
-        if (block[block_total].address == 0xFFFFFFFF) {
+        if (block[block_total].address == POINTER_MARK) {
             //Pointer line. Its value stays as written (real or cheat format); cheat_ptr_line reads both.
             block[block_total].flags |= FLAG_DMA;
-            block[block_total].std_val = 0xFFFFFFFF;
+            block[block_total].std_val = POINTER_NOT_SEEN_YET;
         } else {
             block[block_total].address = cheat_address_in(block[block_total].address, &block[block_total].flags);
         }
 
-        offset = sceIoLseek(fd, 3, SEEK_CUR);
+        value_start = sceIoLseek(fd, 3, SEEK_CUR);
         sceIoRead(fd, hex, 8);
 
-        block[block_total].hak_val = char2hex(hex, &type);
+        block[block_total].hak_val = char2hex(hex, &digit_count);
 
-        if (hex[0] == '_') {
+        if (hex[0] == FREEZE_MARK) {
             block[block_total].flags |= FLAG_FREEZE;
         }
 
-        switch (type) {
+        switch (digit_count) {
             case 2:
                 block[block_total].flags |= FLAG_BYTE;
                 break;
@@ -226,7 +226,7 @@ unsigned int block_add(int fd, unsigned char *data) {
                 block[block_total].flags |= FLAG_UWORD;
         }
 
-        sceIoLseek(fd, offset + type, SEEK_SET);//Reposition the cursor depending on size of Hex value
+        sceIoLseek(fd, value_start + digit_count, SEEK_SET);
 
         block_total++;
 
@@ -266,14 +266,14 @@ void cheat_ptr_start(CheatPtr *p) {
 void cheat_ptr_line(CheatPtr *p, Block *b, int fd) {
     unsigned int at;
     unsigned int value;
+    int starts_chain = !p->chain;
 
-    if (b->hak_val == 0xFFFFFFFF) {
+    if (b->hak_val == POINTER_MARK) {
         cheat_ptr_start(p);
         return;
     }
 
-    if (!p->chain) {
-        //First line of a chain
+    if (starts_chain) {
         p->bad = 0;
         p->moved = 0;
         at = b->hak_val & 0x0FFFFFFF;
@@ -332,6 +332,12 @@ static unsigned int cheat_peek(unsigned int address, unsigned char flags) {
     return 0;
 }
 
+static int off_value_is_stale(const CheatPtr *p, const Cheat *c, const Block *b) {
+    int pointer_moved = p->ptr && p->moved;
+    int freeze_just_turned_on = (c->flags & FLAG_FRESH) && (b->flags & FLAG_FREEZE);
+    return pointer_moved || freeze_just_turned_on;
+}
+
 static void cheat_poke(unsigned int address, unsigned char flags, unsigned int value) {
     unsigned int size;
     switch (flags & FLAG_DWORD) {
@@ -374,8 +380,7 @@ void cheat_toggle(unsigned int cheat_index, unsigned char enable) {
         if (!address) continue;//Bad pointer or outside game RAM: writing there could crash the game
 
         if (enable) {
-            //The pointer moved (new level), or a freeze line was just turned on: read the OFF value again
-            if ((p.ptr && p.moved) || ((cheat[cheat_index].flags & FLAG_FRESH) && (b->flags & FLAG_FREEZE))) {
+            if (off_value_is_stale(&p, &cheat[cheat_index], b)) {
                 b->std_val = cheat_peek(address, b->flags);
                 if (b->flags & FLAG_FREEZE) b->hak_val = b->std_val;
             }
@@ -395,39 +400,36 @@ void cheat_disable(unsigned int cheat_index) {
     cheat_toggle(cheat_index, 0);
 }
 
-
-void cheat_apply(unsigned char type)//0=Enable/Disable FLAG_FRESH, -1=Enable only all (Freeze on all)
-{
+void cheat_apply(unsigned char type) {
     unsigned int counter;
+    int only_fresh = !type;
 
     if (!cheat_saved) return;
-    if (!type) { cheat_flash = 2; }//Write the cheat twice more even if Cheat Hz is off
+    if (only_fresh) { cheat_flash = WRITES_AFTER_TOGGLE_WITHOUT_HZ; }
 
     if (cheat_status) {
-        //Enable cheats
         counter = 0;
         while (counter < cheat_total) {
             if ((cheat[counter].flags & FLAG_SELECTED) || (cheat[counter].flags & FLAG_CONSTANT)) {
-                if (((!type) && (cheat[counter].flags & FLAG_FRESH)) || (type)) {
+                if ((only_fresh && (cheat[counter].flags & FLAG_FRESH)) || !only_fresh) {
                     cheat_enable(counter);
                     cheat[counter].flags &= ~FLAG_FRESH;
                 }
-            } else if ((!type) && (cheat[counter].flags & FLAG_FRESH)) {
+            } else if (only_fresh && (cheat[counter].flags & FLAG_FRESH)) {
                 cheat_disable(counter);
                 cheat[counter].flags &= ~FLAG_FRESH;
             }
             counter++;
         }
     } else {
-        //Disable cheats
         counter = 0;
         while (counter < cheat_total) {
             if (cheat[counter].flags & FLAG_CONSTANT) {
-                if (((!type) && (cheat[counter].flags & FLAG_FRESH)) || (type)) {
+                if ((only_fresh && (cheat[counter].flags & FLAG_FRESH)) || !only_fresh) {
                     cheat_enable(counter);
                     cheat[counter].flags &= ~FLAG_FRESH;
                 }
-            } else if ((!type) && (cheat[counter].flags & FLAG_FRESH)) {
+            } else if (only_fresh && (cheat[counter].flags & FLAG_FRESH)) {
                 cheat_disable(counter);
                 cheat[counter].flags &= ~FLAG_FRESH;
             }

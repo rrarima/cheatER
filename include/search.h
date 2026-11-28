@@ -1,10 +1,6 @@
 #ifndef CHEATER_SEARCH_H
 #define CHEATER_SEARCH_H
 
-/*
- * Memory search state and engine (src/search.c). The menu handlers and drawing live in the menu files.
- */
-
 #include "cheat.h"
 
 // Results shown on screen at once (a page of the results file)

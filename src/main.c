@@ -20,151 +20,168 @@
 #include "hotkeys.h"
 #include "menu.h"
 #include "menu_draw.h"
+#include "menu_style.h"
 #include "plugin.h"
 #include "pointer.h"
 #include "screenshot.h"
 #include "search.h"
 
-//Defines
-PSP_MODULE_INFO("cheatER", 0x3007, 1, 0);//0x3007
-PSP_MAIN_THREAD_ATTR(0);                 //0 for kernel mode too
+#define CFG_TRIGGER_KEY_OFFSET 11
+#define CFG_MENU_KEY_OFFSET 15
+#define CFG_SCREEN_KEY_OFFSET 20
 
-//Globals
+#define FRAMEBUFFER_BASE 0x44000000
+#define UNCACHED_ADDRESS_BASE 0xA0000000
+#define GAME_DIR_ID_OFFSET 23
+#define GAME_ID_LENGTH 10
+
+#define HOME_BUTTON_MASK 0x10000
+#define PAD_BUTTONS_MASK 0xFFFF
+#define CTRL_MASK_OFF 0
+#define CTRL_MASK_HIDE_BUTTONS 1
+#define CTRL_MASK_FORCE_BUTTONS 2
+
+#define MENU_FRAMEBUFFER_WIDTH 512
+#define BUTTON_CALLBACK_SLOT 3
+
+#define BOOT_POLL_US 100000
+#define DISC_POLL_US 1000
+#define VRAM_POLL_US 1500
+#define IDLE_WAIT_US 500000
+#define WAIT_STEP_US 10000
+
+PSP_MODULE_INFO("cheatER", 0x3007, 1, 0);
+PSP_MAIN_THREAD_ATTR(0);
+
 unsigned char running = 0;
 SceUID thid;
 
-//Functions
 int module_start(SceSize args, void *argp) __attribute__((alias("_start")));
 
 int module_stop(SceSize args, void *argp) __attribute__((alias("_stop")));
 
-// Sleep up to `us`, but wake early when the menu or a screenshot is requested
 static void main_loop_wait(unsigned int us) {
     while (us > 0 && !menu_drawn && !screen_time) {
-        unsigned int step = us < 10000 ? us : 10000;
+        unsigned int step = us < WAIT_STEP_US ? us : WAIT_STEP_US;
         sceKernelDelayThread(step);
         us -= step;
     }
 }
 
-int main_thread() {
+static void wait_for_kernel_boot(void) {
+    sceKernelDelayThread(BOOT_POLL_US);
+    while (!sceKernelFindModuleByName("sceKernelLibrary"))
+        sceKernelDelayThread(BOOT_POLL_US);
+    sceKernelDelayThread(BOOT_POLL_US);
+}
+
+static void read_game_id(void) {
     signed int fd;
+
+    do {
+        fd = sceIoOpen("disc0:/UMD_DATA.BIN", PSP_O_RDONLY, 0777);
+        sceKernelDelayThread(DISC_POLL_US);
+    } while (fd <= 0);
+    sceIoRead(fd, game_id, GAME_ID_LENGTH);
+    sceIoClose(fd);
+    memcpy(&game_dir[GAME_DIR_ID_OFFSET], game_id, GAME_ID_LENGTH);
+}
+
+static void wait_for_vram(void) {
+    unsigned int address = 0;
+    unsigned int buffer_width = 0;
+    unsigned int pixel_format = 0;
+    unsigned int sync;
+
+    sceDisplayGetFrameBufferInternal(0, (void **) &address, &buffer_width, &pixel_format, &sync);
+
+    if (address) {
+        vram = (void *) (UNCACHED_ADDRESS_BASE | address);
+    } else {
+        pspDebugScreenSetColorMode(PSP_DISPLAY_PIXEL_FORMAT_565);
+        pspDebugScreenSetXY(0, 0);
+        pspDebugScreenSetTextColor(COLOR_WHITE);
+        pspDebugScreenPuts("cheatER: Double tap the home button and press vol + & vol - to open menu\n");
+    }
+
+    sceKernelDelayThread(VRAM_POLL_US);
+}
+
+static void block_game_input(void) {
+    sceCtrlSetButtonMasks(PAD_BUTTONS_MASK, CTRL_MASK_HIDE_BUTTONS);
+    sceCtrlSetButtonMasks(HOME_BUTTON_MASK, CTRL_MASK_FORCE_BUTTONS);// the HOME key stays readable so the game still sees it
+}
+
+static void allow_game_input(void) {
+    sceCtrlSetButtonMasks(HOME_BUTTON_MASK, CTRL_MASK_OFF);
+    sceCtrlSetButtonMasks(PAD_BUTTONS_MASK, CTRL_MASK_OFF);
+}
+
+static void run_menu(void) {
+    block_game_input();
+
+    sceDisplaySetFrameBufferInternal(0, vram, MENU_FRAMEBUFFER_WIDTH, 0, 1);
+    pspDebugScreenInitEx(vram, 0, 0);
+
+    if (cheat_pause) game_pause(thid);
+    menu_back_buffer_open();
+    pointer_regions_refresh();// modules can load and unload between levels
+    menu_input();
+    menu_back_buffer_close();
+    game_resume(thid);
+
+    sceDisplaySetFrameBufferInternal(0, 0, MENU_FRAMEBUFFER_WIDTH, 0, 1);
+
+    allow_game_input();
+}
+
+int main_thread() {
     running = 1;
-    unsigned int counter = 0;
 
     search_history_reset();
 
-    //Wait for the kernel to boot
-    sceKernelDelayThread(100000);
-    while (!sceKernelFindModuleByName("sceKernelLibrary"))
-        sceKernelDelayThread(100000);
-    sceKernelDelayThread(100000);
-
-    //Find which screen directory to use
+    wait_for_kernel_boot();
     screenshot_path_init();
-
-    //Patch the OpenPSID service
     psid_patch_apply();
-
-    //Find the GAME ID
-    do {
-        fd = sceIoOpen("disc0:/UMD_DATA.BIN", PSP_O_RDONLY, 0777);
-        sceKernelDelayThread(1000);
-    } while (fd <= 0);
-    sceIoRead(fd, game_id, 10);
-    sceIoClose(fd);
-    memcpy(&game_dir[23], game_id, 10);
-
-    //Load the cheats
+    read_game_id();
     cheat_load();
 
-    //Set the VRAM to null, use the current screen
-    pspDebugScreenInitEx((void *) 0x44000000, 0, 0);
+    pspDebugScreenInitEx((void *) FRAMEBUFFER_BASE, 0, 0);
     vram = NULL;
 
-    //Setup the controller
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
+    sceCtrlRegisterButtonCallback(BUTTON_CALLBACK_SLOT, trigger_key | menu_key | screen_key, button_callback, NULL);
 
-    //Register the button callbacks
-    sceCtrlRegisterButtonCallback(3, trigger_key | menu_key | screen_key, button_callback, NULL);
-
-    //Do the loop-de-loop
     while (running) {
         if (vram == NULL) {
-            //Has the HOME button been pressed?
-            unsigned int address = 0;
-            unsigned int buffer_width = 0;
-            unsigned int pixel_format = 0;
-            unsigned int sync;
-
-            sceDisplayGetFrameBufferInternal(0, (void **) &address, &buffer_width, &pixel_format, &sync);
-
-            if (address) {
-                vram = (void *) (0xA0000000 | address);
-            } else {
-                sceDisplayGetMode(&pixel_format, &buffer_width, &buffer_width);
-                pspDebugScreenSetColorMode(pixel_format);
-                pspDebugScreenSetXY(0, 0);
-                pspDebugScreenSetTextColor(0xFFFFFFFF);
-                pspDebugScreenPuts("cheatER: Double tap the home button and press vol + & vol - to open menu\n");
-            }
-
-            sceKernelDelayThread(1500);
+            wait_for_vram();
             continue;
         }
 
-        //Handle menu
         if (menu_drawn) {
-            //Stop the game from receiving input (USER mode input block)
-            sceCtrlSetButtonMasks(0xFFFF, 1); // Mask lower 16bits
-            sceCtrlSetButtonMasks(0x10000, 2);// Always return HOME key
-
-            //Setup a custom VRAM
-            sceDisplaySetFrameBufferInternal(0, vram, 512, 0, 1);
-            pspDebugScreenInitEx(vram, 0, 0);
-
-            //Draw menu
-            if (cheat_pause) game_pause(thid);
-            menu_back_buffer_open();
-            pointer_regions_refresh();//Modules can load and unload between levels
-            menu_input();
-            menu_back_buffer_close();
-            game_resume(thid);
-
-            //Return the standard VRAM
-            sceDisplaySetFrameBufferInternal(0, 0, 512, 0, 1);
-
-            //Allow the game to receive input
-            sceCtrlSetButtonMasks(0x10000, 0);// Unset HOME key
-            sceCtrlSetButtonMasks(0xFFFF, 0); // Unset mask
+            run_menu();
         } else if ((cheat_hz != 0) || (cheat_flash)) {
-            //Apply cheats
             cheat_apply(-1);
             if (cheat_flash > 0) cheat_flash--;
         }
 
-        //Handle screenshot
         screenshot_handle_request();
 
-        //Wait a certain amount of seconds before reapplying cheats again
-        main_loop_wait(!cheat_hz ? 500000 : cheat_hz);
+        main_loop_wait(!cheat_hz ? IDLE_WAIT_US : cheat_hz);
     }
     return 0;
 }
 
 int _start(SceSize args, void *argp) {
-    //Load the CFG
     mac_hook_install();
-    memcpy(&trigger_key, cfg + 11, 4);
-    memcpy(&menu_key, cfg + 15, 4);
-    memcpy(&screen_key, cfg + 20, 4);
+    memcpy(&trigger_key, cfg + CFG_TRIGGER_KEY_OFFSET, 4);
+    memcpy(&menu_key, cfg + CFG_MENU_KEY_OFFSET, 4);
+    memcpy(&screen_key, cfg + CFG_SCREEN_KEY_OFFSET, 4);
 
-    //Create thread
     game_threads_snapshot();
     thid = sceKernelCreateThread("cheatERThread", &main_thread, 0x18, 0x1000, 0, NULL);
 
-    //Start thread
     if (thid >= 0) sceKernelStartThread(thid, 0, NULL);
 
     return 0;

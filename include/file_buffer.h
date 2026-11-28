@@ -2,9 +2,8 @@
 #define CHEATER_FILE_BUFFER_H
 
 /*
- * Small buffered reader used when parsing files.
  * The macros expect an open file descriptor named `fd` in the calling scope.
- * `file_buffer` is also reused as general scratch space (screenshots, text entry).
+ * `file_buffer` is also reused as scratch space (screenshots, text entry).
  */
 
 #include <pspiofilemgr.h>

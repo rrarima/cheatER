@@ -13,10 +13,15 @@
 #include "cheat.h"
 #include "common.h"
 #include "menu.h"
+#include "menu_style.h"
 #include "pointer.h"
 
 #define PTR_REGIONS 32
 #define PTR_CHECK_BYTES 0x100000 // RAM scanned between progress/abort checks
+#define MODULE_ID_MAX 64
+#define MODULE_SEGMENTS_MAX 4
+#define MAX_CPU_MHZ 333
+#define MAX_BUS_MHZ 166
 
 PtrCandidate ptr_list[PTR_MAX];
 unsigned int ptr_count = 0;
@@ -33,35 +38,39 @@ static unsigned int region_lo[PTR_REGIONS];
 static unsigned int region_hi[PTR_REGIONS];
 static unsigned int region_count = 0;
 
+static int is_user_ram_address(unsigned int address) {
+    return (address >= USER_MEM_START) && (address < USER_MEM_END);
+}
+
 static void region_add(unsigned int lo, unsigned int size) {
     lo &= ~UNCACHED;
     if ((size == 0) || (region_count >= PTR_REGIONS)) return;
-    if ((lo < USER_MEM_START) || (lo >= USER_MEM_END)) return;//Kernel modules don't count
+    if (!is_user_ram_address(lo)) return;
     region_lo[region_count] = lo;
     region_hi[region_count] = lo + size;
     region_count++;
 }
 
 void pointer_regions_refresh(void) {
-    SceUID ids[64];
-    int n = 0;
-    int i;
-    int s;
+    SceUID module_ids[MODULE_ID_MAX];
+    int module_total = 0;
+    int module_index;
+    int segment;
 
     region_count = 0;
-    if (sceKernelGetModuleIdList(ids, sizeof(ids), &n) < 0) return;
-    if (n > 64) n = 64;
+    if (sceKernelGetModuleIdList(module_ids, sizeof(module_ids), &module_total) < 0) return;
+    if (module_total > MODULE_ID_MAX) module_total = MODULE_ID_MAX;
 
-    for (i = 0; i < n; i++) {
+    for (module_index = 0; module_index < module_total; module_index++) {
         SceKernelModuleInfo info;
         memset(&info, 0, sizeof(info));
         info.size = sizeof(info);
-        if (sceKernelQueryModuleInfo(ids[i], &info) < 0) continue;
+        if (sceKernelQueryModuleInfo(module_ids[module_index], &info) < 0) continue;
 
         //Code + data + bss sit together after text_addr; the segments cover any odd layout
         region_add(info.text_addr, info.text_size + info.data_size + info.bss_size);
-        for (s = 0; (s < info.nsegment) && (s < 4); s++) {
-            region_add((unsigned int) info.segmentaddr[s], (unsigned int) info.segmentsize[s]);
+        for (segment = 0; (segment < info.nsegment) && (segment < MODULE_SEGMENTS_MAX); segment++) {
+            region_add((unsigned int) info.segmentaddr[segment], (unsigned int) info.segmentsize[segment]);
         }
     }
 }
@@ -79,33 +88,32 @@ static unsigned int ptr_read(unsigned int real) {
     return *((volatile unsigned int *) (real & ~UNCACHED));
 }
 
-// Keep the best PTR_MAX candidates. ptr_worst is the index of the worst kept one once the list is full.
-static unsigned int ptr_worst = 0;
+static unsigned int worst_kept_index = 0;
 
-static void ptr_find_worst(void) {
+static void find_worst_kept(void) {
     unsigned int i;
-    ptr_worst = 0;
+    worst_kept_index = 0;
     for (i = 1; i < ptr_count; i++) {
-        if (ptr_list[i].score > ptr_list[ptr_worst].score) ptr_worst = i;
+        if (ptr_list[i].score > ptr_list[worst_kept_index].score) worst_kept_index = i;
     }
 }
 
 static void ptr_keep(unsigned int at, unsigned int offset) {
-    unsigned int score = (pointer_is_static(at) ? 0 : 0x80000000) | offset;
+    unsigned int score = (pointer_is_static(at) ? 0 : PTR_SCORE_HEAP) | offset;
 
     if (ptr_count < PTR_MAX) {
         ptr_list[ptr_count].at = at;
         ptr_list[ptr_count].offset = offset;
         ptr_list[ptr_count].score = score;
         ptr_count++;
-        if (ptr_count == PTR_MAX) ptr_find_worst();
+        if (ptr_count == PTR_MAX) find_worst_kept();
         return;
     }
-    if (score >= ptr_list[ptr_worst].score) return;
-    ptr_list[ptr_worst].at = at;
-    ptr_list[ptr_worst].offset = offset;
-    ptr_list[ptr_worst].score = score;
-    ptr_find_worst();
+    if (score >= ptr_list[worst_kept_index].score) return;
+    ptr_list[worst_kept_index].at = at;
+    ptr_list[worst_kept_index].offset = offset;
+    ptr_list[worst_kept_index].score = score;
+    find_worst_kept();
 }
 
 static void ptr_sort(void) {
@@ -121,12 +129,11 @@ static void ptr_sort(void) {
     }
 }
 
-// Progress line and abort check. Returns 1 if the player held () to abort.
-static int ptr_check(unsigned int percent) {
+static int ptr_show_progress_and_check_abort(unsigned int percent) {
     if (!cheat_pause) sceKernelDelayThread(1500);
 
-    LINE_CLEAR(33);
-    pspDebugScreenSetTextColor(0xFFFF8000);
+    LINE_CLEAR(HELP_LINE);
+    pspDebugScreenSetTextColor(COLOR_HELP);
     snprintf((char *) buffer, sizeof(buffer), "Scanning for pointers = %02u%%; Hold () to Abort", percent);
     pspDebugScreenPuts((char *) buffer);
 
@@ -149,6 +156,7 @@ int pointer_scan(void) {
     int aborted = 0;
     int cpu_freq;
     int bus_freq;
+    int clock_was_raised;
 
     if (lo < USER_MEM_START) {
         lo = USER_MEM_START;
@@ -159,18 +167,19 @@ int pointer_scan(void) {
     ptr_found = 0;
     ptr_scanned = 1;
 
-    //See what the game just wrote, and run at full speed for the scan
+    //See what the game just wrote
     sceKernelDcacheWritebackInvalidateAll();
     cpu_freq = scePowerGetCpuClockFrequencyInt();
     bus_freq = scePowerGetBusClockFrequencyInt();
-    if (cpu_freq < 333) scePowerSetClockFrequency(333, 333, 166);
+    clock_was_raised = (cpu_freq < MAX_CPU_MHZ);
+    if (clock_was_raised) scePowerSetClockFrequency(MAX_CPU_MHZ, MAX_CPU_MHZ, MAX_BUS_MHZ);
 
     for (chunk = USER_MEM_START; chunk < USER_MEM_END; chunk += PTR_CHECK_BYTES) {
         const unsigned int *w = (const unsigned int *) chunk;
         const unsigned int *end = (const unsigned int *) (chunk + PTR_CHECK_BYTES);
         if (end > (const unsigned int *) USER_MEM_END) end = (const unsigned int *) USER_MEM_END;
 
-        if (ptr_check(((chunk - USER_MEM_START) * 100) / (USER_MEM_END - USER_MEM_START))) {
+        if (ptr_show_progress_and_check_abort(((chunk - USER_MEM_START) * 100) / (USER_MEM_END - USER_MEM_START))) {
             aborted = 1;
             break;
         }
@@ -184,29 +193,28 @@ int pointer_scan(void) {
         }
     }
 
-    if (cpu_freq < 333) scePowerSetClockFrequency(cpu_freq, cpu_freq, bus_freq);
+    if (clock_was_raised) scePowerSetClockFrequency(cpu_freq, cpu_freq, bus_freq);
     ptr_sort();
     return !aborted;
 }
 
 unsigned int pointer_resolve(unsigned int index) {
-    unsigned int x;
-    unsigned int v;
-    unsigned int i;
+    unsigned int address;
+    unsigned int pointer_value;
+    unsigned int level;
 
     if (index >= ptr_count) return 0;
-    v = ptr_read(ptr_list[index].at) & ~UNCACHED;
-    if (!cheat_ram_valid(v)) return 0;
-    x = v + ptr_list[index].offset;
+    pointer_value = ptr_read(ptr_list[index].at) & ~UNCACHED;
+    if (!cheat_ram_valid(pointer_value)) return 0;
+    address = pointer_value + ptr_list[index].offset;
 
-    //Walk back down the levels above this one
-    for (i = ptr_depth; i > 0; i--) {
-        if (!cheat_ram_valid(x) || (x & 3)) return 0;
-        v = ptr_read(x) & ~UNCACHED;
-        if (!cheat_ram_valid(v)) return 0;
-        x = v + ptr_chain[i - 1];
+    for (level = ptr_depth; level > 0; level--) {
+        if (!cheat_ram_valid(address) || (address & 3)) return 0;
+        pointer_value = ptr_read(address) & ~UNCACHED;
+        if (!cheat_ram_valid(pointer_value)) return 0;
+        address = pointer_value + ptr_chain[level - 1];
     }
-    return x;
+    return address;
 }
 
 void pointer_recheck(void) {
@@ -229,19 +237,18 @@ int pointer_deeper(unsigned int index) {
 }
 
 int pointer_add_cheat(unsigned int index) {
-    unsigned int seq[PTR_DEPTH + 1];
+    unsigned int offsets_from_base[PTR_DEPTH + 1];
     unsigned int len = 0;
-    unsigned int i;
+    unsigned int level;
     char name[32];
 
     if (index >= ptr_count) return 0;
 
-    //Offsets from the base pointer down to the value: this candidate's, then each level above
-    seq[len++] = ptr_list[index].offset;
-    for (i = ptr_depth; i > 0; i--) seq[len++] = ptr_chain[i - 1];
+    offsets_from_base[len++] = ptr_list[index].offset;
+    for (level = ptr_depth; level > 0; level--) offsets_from_base[len++] = ptr_chain[level - 1];
 
     snprintf(name, sizeof(name), "PTR %08X L%u", ptr_origin & ~UNCACHED, ptr_depth + 1);
-    return cheat_new_pointer(name, ptr_list[index].at, seq, len - 1, seq[len - 1], ptr_read(ptr_origin));
+    return cheat_new_pointer(name, ptr_list[index].at, offsets_from_base, len - 1, offsets_from_base[len - 1], ptr_read(ptr_origin));
 }
 
 void pointer_reset(void) {

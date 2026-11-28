@@ -1,10 +1,6 @@
 #ifndef CHEATER_MENU_H
 #define CHEATER_MENU_H
 
-/*
- * The on-screen cheat menu: shared state, drawing and input handling.
- */
-
 #include <pspctrl.h>
 #include <pspdebug.h>
 
@@ -42,9 +38,6 @@ enum EditorReturn {
     pspDebugScreenPuts("                                                                   "); \
     pspDebugScreenSetXY(0, line);
 
-
-// *** GLOBALS ***
-
 extern SceCtrlData pad;
 extern void *vram;
 extern unsigned char menu_drawn;
@@ -53,14 +46,12 @@ extern unsigned int cheat_selected;
 extern unsigned char cheat_delete_armed; // Cheats List: SELECT pressed, waiting for X to delete the selected cheat
 extern unsigned int tab_selected;
 
-// Extended/sub menus
 extern unsigned char ext_menu;
 extern unsigned int ext_selected[4];
 extern unsigned char ext_opt;
 extern unsigned int ext_opt_arg;
 extern unsigned int dump_no;
 
-// Browser tab
 extern unsigned int browse_address;
 extern unsigned int browse_y;
 extern unsigned int browse_c;
@@ -68,7 +59,6 @@ extern unsigned int browse_x;
 extern unsigned int browse_lines;
 extern unsigned int browse_format;
 
-// Decoder tab
 extern unsigned int decode_format;
 extern unsigned int decode_address;
 extern unsigned int decode_y;
@@ -91,13 +81,9 @@ extern unsigned char cheat_button_age_y;
 extern unsigned char copy_menu;//0=Menu Off, 1=Menu On, Copy selected, 2=Menu On, Paste selected
 extern unsigned int copy_data;
 
-// Welcome screen
 extern unsigned char lol_init;
 
 extern unsigned int dec_delta[10];
-
-
-// *** FUNCTIONS ***
 
 void menu_draw(void);
 void menu_input(void);
