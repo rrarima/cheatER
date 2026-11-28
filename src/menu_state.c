@@ -7,6 +7,7 @@ void *vram;
 unsigned char menu_drawn = 0;
 unsigned char cheat_pause = 0;
 unsigned int cheat_selected = 0;
+unsigned char cheat_delete_armed = 0;
 unsigned int tab_selected = TAB_CHEATS;
 unsigned char ext_menu = EXT_NONE;
 unsigned int ext_selected[4] = {0, 0, 0, 0};

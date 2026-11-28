@@ -69,7 +69,16 @@ void menu_draw_cheats_tab(void) {
     pspDebugScreenSetXY(0, 32);
     pspDebugScreenPuts("[ON] = Turns on with the Music button  [ALWAYS] = Stays on");
     pspDebugScreenSetXY(0, 33);
-    pspDebugScreenPuts("() = Cancel/Return to Game");
+    pspDebugScreenPuts("() = Cancel/Return to Game   SELECT = Delete Cheat");
+
+    //Delete confirmation replaces the first helper line
+    if ((cheat_delete_armed) && (cheat_total)) {
+        LINE_CLEAR(31);
+        pspDebugScreenSetTextColor(0xFF0000FF);
+        pspDebugScreenPuts("Delete '");
+        pspDebugScreenPuts((const char *) cheat[cheat_selected].name);
+        pspDebugScreenPuts("'?  X = Yes  Other = No");
+    }
 }
 
 // Tab 1: Searcher (search options and history)

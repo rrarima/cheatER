@@ -26,8 +26,36 @@
 #include "usb.h"
 
 
+// Removes the selected cheat from the cheat file, then reloads the list
+static void menu_input_cheat_delete(void) {
+    if (cheat_delete(cheat_selected)) {
+        cheat_reload();
+        if (cheat_selected >= cheat_total) {
+            cheat_selected = (cheat_total > 0) ? (cheat_total - 1) : 0;
+        }
+    }
+    menu_clear_screen();
+    menu_draw();
+    menu_key_delay(150000);
+}
+
 // Tab 0: Cheats List
 void menu_input_cheats_tab(void) {
+    if (cheat_delete_armed) {
+        //Only X deletes. Any other button cancels (SELECT itself doesn't, since it opened the prompt)
+        if (pad.Buttons & PSP_CTRL_CROSS) {
+            cheat_delete_armed = 0;
+            menu_input_cheat_delete();
+        } else if (pad.Buttons & ~PSP_CTRL_SELECT) {
+            cheat_delete_armed = 0;
+            menu_draw();
+            menu_key_delay(150000);
+        }
+        return;
+    }
+
+    if (!cheat_total) return;//Empty list, nothing to select
+
     if (pad.Buttons & PSP_CTRL_UP) {
         if (cheat_selected > 0) {
             cheat_selected--;
@@ -77,6 +105,10 @@ void menu_input_cheats_tab(void) {
         ext_opt = 0;
         menu_draw();
 
+        menu_key_delay(150000);
+    } else if (pad.Buttons & PSP_CTRL_SELECT) {
+        cheat_delete_armed = 1;
+        menu_draw();
         menu_key_delay(150000);
     }
 }
@@ -200,6 +232,7 @@ void menu_input_searcher_tab(void) {
                 cheat_search = 0;
                 cheat_selected = 0;
                 search_result_counter = 0;
+                search_window_load(0);
             }
         }
 

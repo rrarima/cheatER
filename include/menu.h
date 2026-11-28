@@ -50,6 +50,7 @@ extern void *vram;
 extern unsigned char menu_drawn;
 extern unsigned char cheat_pause; // Pause the game while the menu is open
 extern unsigned int cheat_selected;
+extern unsigned char cheat_delete_armed; // Cheats List: SELECT pressed, waiting for X to delete the selected cheat
 extern unsigned int tab_selected;
 
 // Extended/sub menus

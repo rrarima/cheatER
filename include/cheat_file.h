@@ -15,4 +15,7 @@ void cheat_load(void);
 // Write the current cheats back to the cheat file.
 void cheat_save(void);
 
+// Remove cheat `index` from the cheat file. Returns 1 if the file was changed. Reload the cheats afterwards.
+unsigned char cheat_delete(unsigned int index);
+
 #endif // CHEATER_CHEAT_FILE_H

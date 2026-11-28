@@ -312,6 +312,88 @@ void cheat_save() {
     }
 }
 
+#define CHEAT_LINE_MAX 512
+
+// Read one line, including its '\n', into `line`. Returns the length, 0 at end of file, or -1 if it can't be read or doesn't fit.
+static int cheat_read_line(int fd, char *line, unsigned int max) {
+    unsigned int length = 0;
+    char c;
+
+    while (1) {
+        int got = sceIoRead(fd, &c, 1);
+        if (got < 0) return -1;
+        if (got == 0) return length;
+        if (length >= max) return -1;
+
+        line[length++] = c;
+        if (c == '\n') return length;
+    }
+}
+
+// Remove cheat number `index` (0 = first) from the cheat file: its '#' name line and its address lines.
+// Comments and every other cheat are copied across unchanged. The file is only replaced once the new copy is complete.
+// Returns 1 if the file was rewritten, 0 if it was left as it was. Call cheat_reload() afterwards.
+unsigned char cheat_delete(unsigned int index) {
+    char line[CHEAT_LINE_MAX];
+    unsigned int header = 0;     // '#' name lines seen so far
+    unsigned char skipping = 0;  // Inside the cheat being removed
+    unsigned char failed = 0;
+    int length;
+    int fd;
+    int temp_fd;
+
+    fd = sceIoOpen(game_dir, PSP_O_RDONLY, 0777);
+    if (fd <= 0) return 0;
+
+    temp_fd = sceIoOpen("ms0:/seplugins/cheatER/temp.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    if (temp_fd <= 0) {
+        sceIoClose(fd);
+        return 0;
+    }
+
+    while (1) {
+        length = cheat_read_line(fd, line, sizeof(line));
+        if (length < 0) {
+            failed = 1;
+            break;
+        }
+        if (length == 0) break;
+
+        //The first non-space character decides what the line is (same rule as cheat_load)
+        unsigned int first = 0;
+        while ((first < (unsigned int) length) && (line[first] == ' ')) first++;
+        char kind = (first < (unsigned int) length) ? line[first] : '\n';
+
+        if (kind == '#') {
+            skipping = (header == index);
+            header++;
+        } else if (kind == ';') {
+            skipping = 0;
+        }
+        //Anything else is an address line or a blank line, so it keeps the current state
+
+        if (!skipping) {
+            if (sceIoWrite(temp_fd, line, length) != length) {
+                failed = 1;
+                break;
+            }
+        }
+    }
+
+    sceIoClose(temp_fd);
+    sceIoClose(fd);
+
+    if (failed || (header <= index)) {
+        sceIoRemove("ms0:/seplugins/cheatER/temp.txt");
+        return 0;
+    }
+
+    //Delete the old file, rename the temporary
+    sceIoRemove(game_dir);
+    sceIoRename("ms0:/seplugins/cheatER/temp.txt", game_dir);
+    return 1;
+}
+
 void cheat_reload(void) {
     unsigned int counter = 0;
     if (cheat_saved) {

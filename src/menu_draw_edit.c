@@ -173,7 +173,8 @@ void menu_draw_edit_search(void) {
     //Print out results
     pspDebugScreenSetTextColor(0xFFFFFFFF);
     pspDebugScreenPuts("\n[Search Results: ");
-    snprintf(buffer, sizeof(buffer), "%d Found - Only showing first 100]", search_result_counter);
+    snprintf(buffer, sizeof(buffer), "%d Found - Showing %d-%d]", search_result_counter,
+             (search_window_count ? (search_window_start + 1) : 0), (search_window_start + search_window_count));
     pspDebugScreenPuts(buffer);
     pspDebugScreenSetTextColor(0xFFBBBBBB);
     pspDebugScreenPuts("\n--------------------------------------------------------------------");
@@ -181,7 +182,7 @@ void menu_draw_edit_search(void) {
     pspDebugScreenPuts("  Address     Value.Hex   Value.Dec   Value.ASCII  Value.Float\n");
 
     //Print out the results variables
-    conv_total = ((search_result_counter > 100) ? 100 : search_result_counter);
+    conv_total = search_window_count;
     counter = 0;
     while (counter < conv_total) {
         //Skip rows outside the visible window
@@ -220,7 +221,7 @@ void menu_draw_edit_search(void) {
     } else if ((ext_selected[0] == 1) || (ext_selected[0] == 2)) {
         pspDebugScreenPuts(">< = Select; () = Cancel                                           ");
     } else {
-        pspDebugScreenPuts(">< = Add Selected Cheat; () = Cancel                               ");
+        pspDebugScreenPuts(">< = Add Selected Cheat; <- -> = Prev/Next 100; () = Cancel         ");
     }
 }
 
@@ -302,7 +303,8 @@ void menu_draw_edit_diff_search(void) {
     //Print out results
     pspDebugScreenSetTextColor(0xFFFFFFFF);
     pspDebugScreenPuts("\n[Search Results: ");
-    snprintf(buffer, sizeof(buffer), "%d Found - Only showing first 100]", search_result_counter);
+    snprintf(buffer, sizeof(buffer), "%d Found - Showing %d-%d]", search_result_counter,
+             (search_window_count ? (search_window_start + 1) : 0), (search_window_start + search_window_count));
     pspDebugScreenPuts(buffer);
     pspDebugScreenSetTextColor(0xFFBBBBBB);
     pspDebugScreenPuts("\n--------------------------------------------------------------------");
@@ -310,7 +312,7 @@ void menu_draw_edit_diff_search(void) {
     pspDebugScreenPuts("  Address     Value.Hex   Value.Dec   Value.ASCII  Value.Float\n");
 
     //Print out the results variables
-    conv_total = ((search_result_counter > 100) ? 100 : search_result_counter);
+    conv_total = search_window_count;
     counter = 0;
     while (counter < conv_total) {
         //Skip rows outside the visible window
@@ -345,7 +347,7 @@ void menu_draw_edit_diff_search(void) {
     } else if ((ext_selected[0] == 1) || (ext_selected[0] == 2)) {
         pspDebugScreenPuts(">< = Select; () = Cancel                                           ");
     } else {
-        pspDebugScreenPuts(">< = Add Selected Cheat; () = Cancel                               ");
+        pspDebugScreenPuts(">< = Add Selected Cheat; <- -> = Prev/Next 100; () = Cancel         ");
     }
 }
 

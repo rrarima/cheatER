@@ -289,14 +289,40 @@ void menu_input_edit_cheat(unsigned int pad_buttons) {
     }
 }
 
+// Show an error from a search step (aborts and successes need no message)
+static void search_report_error(int status) {
+    if ((status == SEARCH_ERR_SPACE) || (status == SEARCH_ERR_OPEN)) {
+        LINE_CLEAR(33);
+        pspDebugScreenSetTextColor(0xFF0000FF);
+        if (status == SEARCH_ERR_SPACE) {
+            pspDebugScreenPuts("ERROR: MemoryStick out of Space!");
+        } else {
+            pspDebugScreenPuts("ERROR: Search file missing or unreadable!");
+        }
+        sceKernelDelayThread(3000000);
+    }
+}
+
+// LEFT/RIGHT on a result row turns the results page (100 at a time)
+static void search_page_keys(void) {
+    unsigned int start = search_window_start;
+
+    if (pad.Buttons & PSP_CTRL_LEFT) {
+        if (start == 0) return;
+        search_window_load(start - SEARCH_WINDOW);
+    } else if (pad.Buttons & PSP_CTRL_RIGHT) {
+        if ((start + search_window_count) >= search_result_counter) return;
+        search_window_load(start + SEARCH_WINDOW);
+    } else {
+        return;
+    }
+    ext_selected[0] = 3;
+    menu_draw();
+    menu_key_delay(150000);
+}
+
 // Sub-menu 2: exact value search
 void menu_input_edit_search(unsigned int pad_buttons) {
-    int fd;
-    int fd2;
-    unsigned int counter = 0;
-    unsigned int scounter = 0;
-    unsigned char misc_type = 0;
-
     if (pad.Buttons & PSP_CTRL_SELECT) {
         copy_menu = 1;
         menu_draw();
@@ -324,279 +350,17 @@ void menu_input_edit_search(unsigned int pad_buttons) {
         if (ext_selected[0] == 0) {
             ext_selected[3] = !ext_selected[3];
         } else if (ext_selected[0] == 1) {
-            //Update the search history!
-            if (search_history_counter < 15) {
-                search_history_counter++;
-            }
-            memmove(&search_history[1], &search_history[0], sizeof(Block) * (15));
-            search_history[1].std_val = 6;
-
-            //Move the cursor back
+            //Record the step, then run it (first step scans RAM, later steps refine the last file)
+            search_history_push(SEARCH_MODE_EXACT);
             ext_selected[0] = 0;
-
-            //Is it the first search?
-            if (search_no == 0) {
-                //Increment the search
-                search_no++;
-                search_max++;
-
-                //Setup the variables
-                search_result_counter = 0;
-
-                //Open the file
-                snprintf(buffer, sizeof(buffer), "ms0:/search%d.dat", search_no);
-                fd = sceIoOpen(buffer, PSP_O_WRONLY | PSP_O_CREAT, 0777);
-                if (fd > 0) {
-                    //Write out the search_history[0] type
-                    switch (search_history[0].flags & FLAG_DWORD) {
-                        case FLAG_DWORD:
-                            if (sceIoWrite(fd, "4", 1) != 1) goto error_read_exact_a;
-                            break;
-                        case FLAG_WORD:
-                            if (sceIoWrite(fd, "2", 1) != 1) goto error_read_exact_a;
-                            break;
-                        case FLAG_BYTE:
-                            if (sceIoWrite(fd, "1", 1) != 1) goto error_read_exact_a;
-                            break;
-                    }
-
-                    //Search!
-                    counter = START_ADDRESS;
-
-                    //Helper
-                    while (counter < END_ADDRESS) {
-                        //Helper
-                        if (!((counter - START_ADDRESS) & 0xFFFF)) {
-                            if (!cheat_pause) sceKernelDelayThread(1500);
-
-                            LINE_CLEAR(33);
-                            pspDebugScreenSetTextColor(0xFFFF8000);
-                            snprintf(buffer, sizeof(buffer), "Searching = %02d%%; Hold () to Abort",
-                                    (counter - START_ADDRESS) / ((END_ADDRESS - START_ADDRESS) / 100));
-                            pspDebugScreenPuts(buffer);
-
-                            sceCtrlPeekBufferPositive(&pad, 1);
-
-                            if (pad.Buttons & PSP_CTRL_CIRCLE) {
-                                LINE_CLEAR(33);
-                                pspDebugScreenSetTextColor(0xFFFF8000);
-                                pspDebugScreenPuts("Search Aborted");
-
-                                do {
-                                    sceKernelDelayThread(150000);
-                                    sceCtrlPeekBufferPositive(&pad, 1);
-                                } while (pad.Buttons & PSP_CTRL_CIRCLE);
-                                break;
-                            }
-                        }
-
-                        //Check
-                        switch (search_history[0].flags & FLAG_DWORD) {
-                            case FLAG_DWORD:
-                                if (*((unsigned int *) (counter)) ==
-                                    (unsigned int) search_history[0].hak_val) {
-                                    //Add it
-                                    if (sceIoWrite(fd, &counter, sizeof(unsigned int)) != 4)
-                                        goto error_read_exact_a;
-                                    if (sceIoWrite(fd, &search_history[0].hak_val,
-                                                   sizeof(unsigned int)) != 4)
-                                        goto error_read_exact_a;
-                                    search_result_counter++;
-                                }
-                                counter += 4;
-                                break;
-
-                            case FLAG_WORD:
-                                if (*((unsigned short *) (counter)) ==
-                                    (unsigned short) search_history[0].hak_val) {
-                                    //Add it
-                                    if (sceIoWrite(fd, &counter, sizeof(unsigned int)) != 4)
-                                        goto error_read_exact_a;
-                                    if (sceIoWrite(fd, &search_history[0].hak_val,
-                                                   sizeof(unsigned short)) != 2)
-                                        goto error_read_exact_a;
-                                    search_result_counter++;
-                                }
-                                counter += 2;
-                                break;
-
-                            case FLAG_BYTE:
-                                if (*((unsigned char *) (counter)) ==
-                                    (unsigned char) search_history[0].hak_val) {
-                                    //Add it
-                                    if (sceIoWrite(fd, &counter, sizeof(unsigned int)) != 4)
-                                        goto error_read_exact_a;
-                                    if (sceIoWrite(fd, &search_history[0].hak_val,
-                                                   sizeof(unsigned char)) != 1)
-                                        goto error_read_exact_a;
-                                    search_result_counter++;
-                                }
-                                counter++;
-                                break;
-                        }
-                    }
-                    //Close the file since we are done with the search
-                    sceIoClose(fd);
-
-                    while (1) {
-                        break;
-                    //ReadShort
-                    error_read_exact_a:
-                        sceIoClose(fd);
-                        if (search_no > 0) search_no--;
-                        sceIoRemove(buffer);
-
-                        LINE_CLEAR(33);
-                        pspDebugScreenSetTextColor(0xFF0000FF);
-                        pspDebugScreenPuts("ERROR: MemoryStick out of Space!");
-                        sceKernelDelayThread(3000000);
-                        break;
-                    }
-                } else {
-                    //ERROR - file couldn't be opened - undo search attempt
-                    if (search_no > 0) search_no--;
-                }
-            } else//Continue the search with a different exact number
-            {
-                //Increment the search
-                search_no++;
-                search_max++;
-
-                //Open the files
-                snprintf(buffer, sizeof(buffer), "ms0:/search%d.dat", search_no - 1);
-                fd = sceIoOpen(buffer, PSP_O_RDONLY, 0777);
-                snprintf(buffer, sizeof(buffer), "ms0:/search%d.dat", search_no);
-                fd2 = sceIoOpen(buffer, PSP_O_WRONLY | PSP_O_CREAT, 0777);
-                if ((fd > 0) && (fd2 > 0)) {
-                    //Get ready to go through and check the addresses
-                    sceIoLseek(fd, 1, SEEK_SET);
-
-                    //Write out the search_history[0] type
-                    switch (search_history[0].flags & FLAG_DWORD) {
-                        case FLAG_DWORD:
-                            if (sceIoWrite(fd2, "4", 1) != 1) goto error_read_exact_b;
-                            break;
-                        case FLAG_WORD:
-                            if (sceIoWrite(fd2, "2", 1) != 1) goto error_read_exact_b;
-                            break;
-                        case FLAG_BYTE:
-                            if (sceIoWrite(fd2, "1", 1) != 1) goto error_read_exact_b;
-                            break;
-                    }
-
-                    //Loop through the list checking each one
-                    counter = search_result_counter;
-                    search_result_counter = 0;
-                    while (counter > 0) {
-                        //Load it
-                        sceIoRead(fd, &scounter, sizeof(unsigned int));
-
-                        //Helper
-                        if (!(counter & 0x3F)) {
-                            if (!cheat_pause) sceKernelDelayThread(1500);
-
-                            LINE_CLEAR(33);
-                            pspDebugScreenSetTextColor(0xFFFF8000);
-                            snprintf(buffer, sizeof(buffer), "Searching = %02d%%; Hold () to Abort",
-                                    (scounter - START_ADDRESS) / ((END_ADDRESS - START_ADDRESS) / 100));
-                            pspDebugScreenPuts(buffer);
-
-                            sceCtrlPeekBufferPositive(&pad, 1);
-
-                            if (pad.Buttons & PSP_CTRL_CIRCLE) {
-                                LINE_CLEAR(33);
-                                pspDebugScreenSetTextColor(0xFFFF8000);
-                                pspDebugScreenPuts("Search Aborted");
-
-                                do {
-                                    sceKernelDelayThread(150000);
-                                    sceCtrlPeekBufferPositive(&pad, 1);
-                                } while (pad.Buttons & PSP_CTRL_CIRCLE);
-                                break;
-                            }
-                        }
-
-                        //Check
-                        switch (search_history[0].flags & FLAG_DWORD) {
-                            case FLAG_DWORD:
-                                sceIoLseek(fd, 4, SEEK_CUR);
-                                if (*((unsigned int *) (scounter)) ==
-                                    (unsigned int) search_history[0].hak_val) {
-                                    //Add it
-                                    if (sceIoWrite(fd2, &scounter, sizeof(unsigned int)) != 4)
-                                        goto error_read_exact_b;
-                                    if (sceIoWrite(fd2, &search_history[0].hak_val,
-                                                   sizeof(unsigned int)) != 4)
-                                        goto error_read_exact_b;
-                                    search_result_counter++;
-                                }
-                                break;
-
-                            case FLAG_WORD:
-                                sceIoLseek(fd, 2, SEEK_CUR);
-                                if (*((unsigned short *) (scounter)) ==
-                                    (unsigned short) search_history[0].hak_val) {
-                                    //Add it
-                                    if (sceIoWrite(fd2, &scounter, sizeof(unsigned int)) != 4)
-                                        goto error_read_exact_b;
-                                    if (sceIoWrite(fd2, &search_history[0].hak_val,
-                                                   sizeof(unsigned short)) != 2)
-                                        goto error_read_exact_b;
-                                    search_result_counter++;
-                                }
-                                break;
-
-                            case FLAG_BYTE:
-                                sceIoLseek(fd, 1, SEEK_CUR);
-                                if (*((unsigned char *) (scounter)) ==
-                                    (unsigned char) search_history[0].hak_val) {
-                                    //Add it
-                                    if (sceIoWrite(fd2, &scounter, sizeof(unsigned int)) != 4)
-                                        goto error_read_exact_b;
-                                    if (sceIoWrite(fd2, &search_history[0].hak_val,
-                                                   sizeof(unsigned char)) != 1)
-                                        goto error_read_exact_b;
-                                    search_result_counter++;
-                                }
-                                break;
-                        }
-
-                        //Next
-                        counter--;
-                    }
-
-                    //Close the files
-                    sceIoClose(fd);
-                    sceIoClose(fd2);
-
-                    while (1) {
-                        break;
-                    //ReadShort
-                    error_read_exact_b:
-                        sceIoClose(fd);
-                        sceIoClose(fd2);
-                        if (search_no > 0) search_no--;
-                        sceIoRemove(buffer);
-
-                        LINE_CLEAR(33);
-                        pspDebugScreenSetTextColor(0xFF0000FF);
-                        pspDebugScreenPuts("ERROR: MemoryStick out of Space!");
-                        sceKernelDelayThread(3000000);
-                        break;
-                    }
-                } else {
-                    //ERROR - files couldn't be opened - undo search attempt
-                    sceIoClose(fd);
-                    sceIoClose(fd2);
-                    if (search_no > 0) search_no--;
-                }
-            }
+            search_report_error(search_step(SEARCH_MODE_EXACT, search_history[0].flags,
+                                            search_history[0].hak_val, 0));
+            search_window_load(0);
         } else if (ext_selected[0] == 2) {
-            //Reset the search
+            //Undo the last step
             if (search_no > 0) search_no--;
-
-            //Move the cursor back
             ext_selected[0] = 0;
+            search_window_load(0);
         } else {
             //Add the single cheat
             switch (search_history[0].flags & FLAG_DWORD) {
@@ -626,54 +390,6 @@ void menu_input_edit_search(unsigned int pad_buttons) {
             ext_opt = EDITOR_RETURN_SEARCH;
             menu_draw();
             menu_key_delay(150000);
-        }
-
-        //Load the file again, get the sample numbers
-        if (search_no > 0) {
-            //Open the file
-            snprintf(buffer, sizeof(buffer), "ms0:/search%d.dat", search_no);
-            fd = sceIoOpen(buffer, PSP_O_RDONLY, 0777);
-            if (fd > 0) {
-                //Get the value size
-                sceIoRead(fd, &misc_type, 1);
-                misc_type -= '0';
-
-                switch (misc_type) {
-                    case 1:
-                        search_history[0].flags = (search_history[0].flags & ~FLAG_DWORD) | FLAG_BYTE;
-                        break;
-                    case 2:
-                        search_history[0].flags = (search_history[0].flags & ~FLAG_DWORD) | FLAG_WORD;
-                        break;
-                    case 4:
-                        search_history[0].flags = (search_history[0].flags & ~FLAG_DWORD) | FLAG_DWORD;
-                        break;
-                }
-
-                //Get the file size
-                search_result_counter = sceIoLseek(fd, 0, SEEK_END);
-                sceIoLseek(fd, 1, SEEK_SET);
-                search_result_counter--;
-                search_result_counter /= (sizeof(unsigned int) + misc_type);
-
-                //Only load the first 100
-                if (search_result_counter > 100) {
-                    for (scounter = 0; scounter < 100; scounter++) {
-                        sceIoRead(fd, &search_address[scounter], sizeof(unsigned int));
-                        sceIoLseek(fd, misc_type, SEEK_CUR);
-                    }
-                } else {
-                    for (scounter = 0; scounter < search_result_counter; scounter++) {
-                        sceIoRead(fd, &search_address[scounter], sizeof(unsigned int));
-                        sceIoLseek(fd, misc_type, SEEK_CUR);
-                    }
-                }
-
-                //Close the file since we are done with the search
-                sceIoClose(fd);
-            }
-        } else {
-            search_result_counter = 0;
         }
 
         menu_clear_screen();
@@ -724,8 +440,7 @@ void menu_input_edit_search(unsigned int pad_buttons) {
             if (cheat_button_age_y < 12) cheat_button_age_y++;
             menu_key_delay(150000 - (10000 * cheat_button_age_y));
         } else if (pad.Buttons & PSP_CTRL_DOWN) {
-            if (ext_selected[0] <
-                (1 + (!!search_no) + (search_result_counter > 100 ? 100 : search_result_counter))) {
+            if (ext_selected[0] < (1 + (!!search_no) + search_window_count)) {
                 ext_selected[0]++;
             }
             menu_draw();
@@ -784,6 +499,8 @@ void menu_input_edit_search(unsigned int pad_buttons) {
         } else {
             cheat_button_age_x = 0;
         }
+    } else if (ext_selected[0] >= 3) {
+        search_page_keys();
     }
 
     if ((pad_buttons & PSP_CTRL_CIRCLE) && !(pad.Buttons & PSP_CTRL_CIRCLE)) {
@@ -811,15 +528,8 @@ void menu_input_edit_search(unsigned int pad_buttons) {
     }
 }
 
-// Sub-menu 3: unknown value (difference) search
+// Sub-menu 3: unknown value (difference) search and its results
 void menu_input_edit_diff_search(unsigned int pad_buttons) {
-    int fd;
-    int fd2;
-    unsigned int counter = 0;
-    unsigned int scounter = 0;
-    unsigned int dcounter = 0;
-    unsigned char misc_type = 0;
-
     if (pad.Buttons & PSP_CTRL_SELECT) {
         copy_menu = 1;
         menu_draw();
@@ -829,432 +539,17 @@ void menu_input_edit_diff_search(unsigned int pad_buttons) {
         if (ext_selected[0] == 0) {
             ext_selected[3] = !ext_selected[3];
         } else if (ext_selected[0] == 1) {
-            //Update the search history!
-            if (search_history_counter < 15) {
-                search_history_counter++;
-            }
-            memmove(&search_history[1], &search_history[0], sizeof(Block) * (15));
-            search_history[1].std_val = search_mode;
-
-            //Move the cursor back
+            //Record the step, then run it (first step compares the RAM dump, later steps refine)
+            search_history_push(search_mode);
             ext_selected[0] = 0;
-
-            //Is it the first search?
-            if (search_no == 0) {
-                //Increment the search
-                search_no++;
-                search_max++;
-
-                //Setup the variables
-                search_result_counter = 0;
-
-                //Open the files
-                fd = sceIoOpen("ms0:/search.ram", PSP_O_RDONLY, 0777);
-                snprintf(buffer, sizeof(buffer), "ms0:/search%d.dat", search_no);
-                fd2 = sceIoOpen(buffer, PSP_O_WRONLY | PSP_O_CREAT, 0777);
-                if ((fd > 0) && (fd2 > 0)) {
-                    //Skip the initial 0x4000 bytes
-                    sceIoLseek(fd, 0x4000, SEEK_SET);
-
-                    //Write out the search_history[0] type
-                    switch (search_history[0].flags & FLAG_DWORD) {
-                        case FLAG_DWORD:
-                            if (sceIoWrite(fd2, "4", 1) != 1) goto error_read_diff_a;
-                            misc_type = 4;
-                            break;
-                        case FLAG_WORD:
-                            if (sceIoWrite(fd2, "2", 1) != 1) goto error_read_diff_a;
-                            misc_type = 2;
-                            break;
-                        case FLAG_BYTE:
-                            if (sceIoWrite(fd2, "1", 1) != 1) goto error_read_diff_a;
-                            misc_type = 1;
-                            break;
-                    }
-
-                    //Get ready
-                    counter = START_ADDRESS;
-
-                    //Go!
-                    while (counter < END_ADDRESS) {
-                        //Load it
-                        FILE_BUFFER_READ(&scounter, misc_type);
-
-                        //Helper
-                        if (!((counter - START_ADDRESS) & 0xFFFF)) {
-                            if (!cheat_pause) sceKernelDelayThread(1500);
-
-                            LINE_CLEAR(33);
-                            pspDebugScreenSetTextColor(0xFFFF8000);
-                            snprintf(buffer, sizeof(buffer), "Searching = %02d%%; Hold () to Abort",
-                                    (counter - START_ADDRESS) / ((END_ADDRESS - START_ADDRESS) / 100));
-                            pspDebugScreenPuts(buffer);
-
-                            sceCtrlPeekBufferPositive(&pad, 1);
-
-                            if (pad.Buttons & PSP_CTRL_CIRCLE) {
-                                LINE_CLEAR(33);
-                                pspDebugScreenSetTextColor(0xFFFF8000);
-                                pspDebugScreenPuts("Search Aborted");
-
-                                do {
-                                    sceKernelDelayThread(150000);
-                                    sceCtrlPeekBufferPositive(&pad, 1);
-                                } while (pad.Buttons & PSP_CTRL_CIRCLE);
-                                break;
-                            }
-                        }
-
-                        //Check
-                        switch (search_history[0].flags & FLAG_DWORD) {
-                            case FLAG_DWORD:
-                                if (search_mode == 0) {
-                                    if ((unsigned int) scounter != *((unsigned int *) (counter))) break;
-                                } else if (search_mode == 1) {
-                                    if ((unsigned int) scounter == *((unsigned int *) (counter))) break;
-                                } else if (search_mode == 2) {
-                                    if ((unsigned int) scounter >= *((unsigned int *) (counter))) break;
-                                } else if (search_mode == 3) {
-                                    if ((unsigned int) scounter <= *((unsigned int *) (counter))) break;
-                                } else if (search_mode == 4) {
-                                    if ((unsigned int) ((unsigned int) scounter +
-                                                        (unsigned int) search_history[0].hak_val) !=
-                                        *((unsigned int *) (counter)))
-                                        break;
-                                } else if (search_mode == 5) {
-                                    if ((unsigned int) ((unsigned int) scounter -
-                                                        (unsigned int) search_history[0].hak_val) !=
-                                        *((unsigned int *) (counter)))
-                                        break;
-                                }
-                                scounter = *((unsigned int *) (counter));
-
-                                //Add it
-                                if (sceIoWrite(fd2, &counter, sizeof(unsigned int)) != 4)
-                                    goto error_read_diff_a;
-                                if (sceIoWrite(fd2, &scounter, sizeof(unsigned int)) != 4)
-                                    goto error_read_diff_a;
-                                search_result_counter++;
-                                break;
-
-                            case FLAG_WORD:
-                                if (search_mode == 0) {
-                                    if ((unsigned short) scounter !=
-                                        *((unsigned short *) (counter)))
-                                        break;
-                                } else if (search_mode == 1) {
-                                    if ((unsigned short) scounter ==
-                                        *((unsigned short *) (counter)))
-                                        break;
-                                } else if (search_mode == 2) {
-                                    if ((unsigned short) scounter >=
-                                        *((unsigned short *) (counter)))
-                                        break;
-                                } else if (search_mode == 3) {
-                                    if ((unsigned short) scounter <=
-                                        *((unsigned short *) (counter)))
-                                        break;
-                                } else if (search_mode == 4) {
-                                    if ((unsigned short) ((unsigned short) scounter +
-                                                          (unsigned short) search_history[0].hak_val) !=
-                                        *((unsigned short *) (counter)))
-                                        break;
-                                } else if (search_mode == 5) {
-                                    if ((unsigned short) ((unsigned short) scounter -
-                                                          (unsigned short) search_history[0].hak_val) !=
-                                        *((unsigned short *) (counter)))
-                                        break;
-                                }
-                                scounter = *((unsigned short *) (counter));
-
-                                //Add it
-                                if (sceIoWrite(fd2, &counter, sizeof(unsigned int)) != 4)
-                                    goto error_read_diff_a;
-                                if (sceIoWrite(fd2, &scounter, sizeof(unsigned short)) != 2)
-                                    goto error_read_diff_a;
-                                search_result_counter++;
-                                break;
-
-                            case FLAG_BYTE:
-                                if (search_mode == 0) {
-                                    if ((unsigned char) scounter != *((unsigned char *) (counter)))
-                                        break;
-                                } else if (search_mode == 1) {
-                                    if ((unsigned char) scounter == *((unsigned char *) (counter)))
-                                        break;
-                                } else if (search_mode == 2) {
-                                    if ((unsigned char) scounter >= *((unsigned char *) (counter)))
-                                        break;
-                                } else if (search_mode == 3) {
-                                    if ((unsigned char) scounter <= *((unsigned char *) (counter)))
-                                        break;
-                                } else if (search_mode == 4) {
-                                    if ((unsigned char) ((unsigned char) scounter +
-                                                         (unsigned char) search_history[0].hak_val) !=
-                                        *((unsigned char *) (counter)))
-                                        break;
-                                } else if (search_mode == 5) {
-                                    if ((unsigned char) ((unsigned char) scounter -
-                                                         (unsigned char) search_history[0].hak_val) !=
-                                        *((unsigned char *) (counter)))
-                                        break;
-                                }
-                                scounter = *((unsigned char *) (counter));
-
-                                //Add it
-                                if (sceIoWrite(fd2, &counter, sizeof(unsigned int)) != 4)
-                                    goto error_read_diff_a;
-                                if (sceIoWrite(fd2, &scounter, sizeof(unsigned char)) != 1)
-                                    goto error_read_diff_a;
-                                search_result_counter++;
-                                break;
-                        }
-
-                        //Next
-                        counter += misc_type;
-                    }
-
-                    //Close the files
-                    sceIoClose(fd);
-                    sceIoClose(fd2);
-
-                    while (1) {
-                        break;
-                    //ReadShort
-                    error_read_diff_a:
-                        sceIoClose(fd);
-                        sceIoClose(fd2);
-                        if (search_no > 0) search_no--;
-                        sceIoRemove(buffer);
-
-                        LINE_CLEAR(33);
-                        pspDebugScreenSetTextColor(0xFF0000FF);
-                        pspDebugScreenPuts("ERROR: MemoryStick out of Space!");
-                        sceKernelDelayThread(3000000);
-                        break;
-                    }
-                } else {
-                    //ERROR - files couldn't be opened - undo search attempt
-                    sceIoClose(fd);
-                    sceIoClose(fd2);
-                    if (search_no > 0) search_no--;
-                }
-            } else//Continue the search with a different Diff number
-            {
-                //Increment the search
-                search_no++;
-                search_max++;
-
-                //Open the files
-                snprintf(buffer, sizeof(buffer), "ms0:/search%d.dat", search_no - 1);
-                fd = sceIoOpen(buffer, PSP_O_RDONLY, 0777);
-                snprintf(buffer, sizeof(buffer), "ms0:/search%d.dat", search_no);
-                fd2 = sceIoOpen(buffer, PSP_O_WRONLY | PSP_O_CREAT, 0777);
-                if ((fd > 0) && (fd2 > 0)) {
-                    //Get ready to go through and check the addresses
-                    sceIoLseek(fd, 1, SEEK_SET);
-
-                    //Write out the search_history[0] type
-                    switch (search_history[0].flags & FLAG_DWORD) {
-                        case FLAG_DWORD:
-                            if (sceIoWrite(fd2, "4", 1) != 1) goto error_read_diff_b;
-                            break;
-                        case FLAG_WORD:
-                            if (sceIoWrite(fd2, "2", 1) != 1) goto error_read_diff_b;
-                            break;
-                        case FLAG_BYTE:
-                            if (sceIoWrite(fd2, "1", 1) != 1) goto error_read_diff_b;
-                            break;
-                    }
-
-                    //Loop through the list checking each one
-                    //TODO------Improve search functionality
-                    counter = search_result_counter;
-                    search_result_counter = 0;
-                    while (counter > 0) {
-                        //Load it
-                        sceIoRead(fd, &scounter, sizeof(unsigned int));
-
-                        //Helper
-                        if (!(counter & 0x3F)) {
-                            if (!cheat_pause) sceKernelDelayThread(1500);
-
-                            LINE_CLEAR(33);
-                            pspDebugScreenSetTextColor(0xFFFF8000);
-                            snprintf(buffer, sizeof(buffer), "Searching = %02d%%; Hold () to Abort",
-                                    (scounter - START_ADDRESS) / ((END_ADDRESS - START_ADDRESS) / 100));
-                            pspDebugScreenPuts(buffer);
-
-                            sceCtrlPeekBufferPositive(&pad, 1);
-
-                            if (pad.Buttons & PSP_CTRL_CIRCLE) {
-                                LINE_CLEAR(33);
-                                pspDebugScreenSetTextColor(0xFFFF8000);
-                                pspDebugScreenPuts("Search Aborted");
-
-                                do {
-                                    sceKernelDelayThread(150000);
-                                    sceCtrlPeekBufferPositive(&pad, 1);
-                                } while (pad.Buttons & PSP_CTRL_CIRCLE);
-                                break;
-                            }
-                        }
-
-                        //Check
-                        switch (search_history[0].flags & FLAG_DWORD) {
-                            case FLAG_DWORD:
-                                sceIoRead(fd, &dcounter, sizeof(unsigned int));
-
-                                if (search_mode == 0) {
-                                    if ((unsigned int) dcounter != *((unsigned int *) (scounter)))
-                                        break;
-                                } else if (search_mode == 1) {
-                                    if ((unsigned int) dcounter == *((unsigned int *) (scounter)))
-                                        break;
-                                } else if (search_mode == 2) {
-                                    if ((unsigned int) dcounter >= *((unsigned int *) (scounter)))
-                                        break;
-                                } else if (search_mode == 3) {
-                                    if ((unsigned int) dcounter <= *((unsigned int *) (scounter)))
-                                        break;
-                                } else if (search_mode == 4) {
-                                    if ((unsigned int) ((unsigned int) dcounter +
-                                                        (unsigned int) search_history[0].hak_val) !=
-                                        *((unsigned int *) (scounter)))
-                                        break;
-                                } else if (search_mode == 5) {
-                                    if ((unsigned int) ((unsigned int) dcounter -
-                                                        (unsigned int) search_history[0].hak_val) !=
-                                        *((unsigned int *) (scounter)))
-                                        break;
-                                }
-                                dcounter = *((unsigned int *) (scounter));
-
-                                //Add it
-                                if (sceIoWrite(fd2, &scounter, sizeof(unsigned int)) != 4)
-                                    goto error_read_diff_b;
-                                if (sceIoWrite(fd2, &dcounter, sizeof(unsigned int)) != 4)
-                                    goto error_read_diff_b;
-                                search_result_counter++;
-                                break;
-
-                            case FLAG_WORD:
-                                sceIoRead(fd, &dcounter, sizeof(unsigned short));
-
-                                if (search_mode == 0) {
-                                    if ((unsigned short) dcounter !=
-                                        *((unsigned short *) (scounter)))
-                                        break;
-                                } else if (search_mode == 1) {
-                                    if ((unsigned short) dcounter ==
-                                        *((unsigned short *) (scounter)))
-                                        break;
-                                } else if (search_mode == 2) {
-                                    if ((unsigned short) dcounter >=
-                                        *((unsigned short *) (scounter)))
-                                        break;
-                                } else if (search_mode == 3) {
-                                    if ((unsigned short) dcounter <=
-                                        *((unsigned short *) (scounter)))
-                                        break;
-                                } else if (search_mode == 4) {
-                                    if ((unsigned short) ((unsigned short) dcounter +
-                                                          (unsigned short) search_history[0].hak_val) !=
-                                        *((unsigned short *) (scounter)))
-                                        break;
-                                } else if (search_mode == 5) {
-                                    if ((unsigned short) ((unsigned short) dcounter -
-                                                          (unsigned short) search_history[0].hak_val) !=
-                                        *((unsigned short *) (scounter)))
-                                        break;
-                                }
-                                dcounter = *((unsigned short *) (scounter));
-
-                                //Add it
-                                if (sceIoWrite(fd2, &scounter, sizeof(unsigned int)) != 4)
-                                    goto error_read_diff_b;
-                                if (sceIoWrite(fd2, &dcounter, sizeof(unsigned short)) != 2)
-                                    goto error_read_diff_b;
-                                search_result_counter++;
-                                break;
-
-                            case FLAG_BYTE:
-                                sceIoRead(fd, &dcounter, sizeof(unsigned char));
-
-                                if (search_mode == 0) {
-                                    if ((unsigned char) dcounter !=
-                                        *((unsigned char *) (scounter)))
-                                        break;
-                                } else if (search_mode == 1) {
-                                    if ((unsigned char) dcounter ==
-                                        *((unsigned char *) (scounter)))
-                                        break;
-                                } else if (search_mode == 2) {
-                                    if ((unsigned char) dcounter >=
-                                        *((unsigned char *) (scounter)))
-                                        break;
-                                } else if (search_mode == 3) {
-                                    if ((unsigned char) dcounter <=
-                                        *((unsigned char *) (scounter)))
-                                        break;
-                                } else if (search_mode == 4) {
-                                    if ((unsigned char) ((unsigned char) dcounter +
-                                                         (unsigned char) search_history[0].hak_val) !=
-                                        *((unsigned char *) (scounter)))
-                                        break;
-                                } else if (search_mode == 5) {
-                                    if ((unsigned char) ((unsigned char) dcounter -
-                                                         (unsigned char) search_history[0].hak_val) !=
-                                        *((unsigned char *) (scounter)))
-                                        break;
-                                }
-                                dcounter = *((unsigned char *) (scounter));
-
-                                //Add it
-                                if (sceIoWrite(fd2, &scounter, sizeof(unsigned int)) != 4)
-                                    goto error_read_diff_b;
-                                if (sceIoWrite(fd2, &dcounter, sizeof(unsigned char)) != 1)
-                                    goto error_read_diff_b;
-                                search_result_counter++;
-                                break;
-                        }
-
-                        //Next
-                        counter--;
-                    }
-
-                    //Close the files
-                    sceIoClose(fd);
-                    sceIoClose(fd2);
-
-                    while (1) {
-                        break;
-                    //ReadShort
-                    error_read_diff_b:
-                        sceIoClose(fd);
-                        sceIoClose(fd2);
-                        if (search_no > 0) search_no--;
-                        sceIoRemove(buffer);
-
-                        LINE_CLEAR(33);
-                        pspDebugScreenSetTextColor(0xFF0000FF);
-                        pspDebugScreenPuts("ERROR: MemoryStick out of Space!");
-                        sceKernelDelayThread(3000000);
-                        break;
-                    }
-                } else {
-                    //ERROR - files couldn't be opened - undo search attempt
-                    sceIoClose(fd);
-                    sceIoClose(fd2);
-                    if (search_no > 0) search_no--;
-                }
-            }
+            search_report_error(search_step(search_mode, search_history[0].flags,
+                                            search_history[0].hak_val, 1));
+            search_window_load(0);
         } else if (ext_selected[0] == 2) {
-            //Reset the search
+            //Undo the last step
             if (search_no > 0) search_no--;
-
-            //Move the cursor back
             ext_selected[0] = 0;
+            search_window_load(0);
         } else {
             //Add the single cheat
             switch (search_history[0].flags & FLAG_DWORD) {
@@ -1284,54 +579,6 @@ void menu_input_edit_diff_search(unsigned int pad_buttons) {
             ext_opt = EDITOR_RETURN_DIFF_SEARCH;
             menu_draw();
             menu_key_delay(150000);
-        }
-
-        //Load the file again, get the sample numbers
-        if (search_no > 0) {
-            //Open the file
-            snprintf(buffer, sizeof(buffer), "ms0:/search%d.dat", search_no);
-            fd = sceIoOpen(buffer, PSP_O_RDONLY, 0777);
-            if (fd > 0) {
-                //Get the value size
-                sceIoRead(fd, &misc_type, 1);
-                misc_type -= '0';
-
-                switch (misc_type) {
-                    case 1:
-                        search_history[0].flags = (search_history[0].flags & ~FLAG_DWORD) | FLAG_BYTE;
-                        break;
-                    case 2:
-                        search_history[0].flags = (search_history[0].flags & ~FLAG_DWORD) | FLAG_WORD;
-                        break;
-                    case 4:
-                        search_history[0].flags = (search_history[0].flags & ~FLAG_DWORD) | FLAG_DWORD;
-                        break;
-                }
-
-                //Get the file size
-                search_result_counter = sceIoLseek(fd, 0, SEEK_END);
-                sceIoLseek(fd, 1, SEEK_SET);
-                search_result_counter--;
-                search_result_counter /= (sizeof(unsigned int) + misc_type);
-
-                //Only load the first 100
-                if (search_result_counter > 100) {
-                    for (scounter = 0; scounter < 100; scounter++) {
-                        sceIoRead(fd, &search_address[scounter], sizeof(unsigned int));
-                        sceIoLseek(fd, misc_type, SEEK_CUR);
-                    }
-                } else {
-                    for (scounter = 0; scounter < search_result_counter; scounter++) {
-                        sceIoRead(fd, &search_address[scounter], sizeof(unsigned int));
-                        sceIoLseek(fd, misc_type, SEEK_CUR);
-                    }
-                }
-
-                //Close the file since we are done with the search
-                sceIoClose(fd);
-            }
-        } else {
-            search_result_counter = 0;
         }
 
         menu_clear_screen();
@@ -1388,8 +635,7 @@ void menu_input_edit_diff_search(unsigned int pad_buttons) {
             if (cheat_button_age_y < 12) cheat_button_age_y++;
             menu_key_delay(150000 - (10000 * cheat_button_age_y));
         } else if (pad.Buttons & PSP_CTRL_DOWN) {
-            if (ext_selected[0] <
-                (1 + (!!search_no) + (search_result_counter > 100 ? 100 : search_result_counter))) {
+            if (ext_selected[0] < (1 + (!!search_no) + search_window_count)) {
                 ext_selected[0]++;
             }
             menu_draw();
@@ -1464,6 +710,8 @@ void menu_input_edit_diff_search(unsigned int pad_buttons) {
         } else {
             cheat_button_age_x = 0;
         }
+    } else if (ext_selected[0] >= 3) {
+        search_page_keys();
     }
 
     if ((pad_buttons & PSP_CTRL_CIRCLE) && !(pad.Buttons & PSP_CTRL_CIRCLE)) {
@@ -1471,8 +719,7 @@ void menu_input_edit_diff_search(unsigned int pad_buttons) {
             ext_selected[3] = 0;
             menu_draw();
             menu_key_delay(150000);
-        } else//Search has been aborted!
-        {
+        } else {
             //Go back
             menu_clear_screen();
             ext_selected[0] = ext_selected[1] = ext_selected[2] = ext_selected[3] = 0;
@@ -1484,6 +731,7 @@ void menu_input_edit_diff_search(unsigned int pad_buttons) {
         }
     }
 }
+
 
 // Sub-menu 4: text search
 void menu_input_edit_text_search(unsigned int pad_buttons) {
@@ -1567,6 +815,10 @@ void menu_input_edit_text_search(unsigned int pad_buttons) {
                 if (search_result_counter == 100) break;
             }
         }
+
+        //Text results are a single page held in search_address[]
+        search_window_start = 0;
+        search_window_count = ((search_result_counter > SEARCH_WINDOW) ? SEARCH_WINDOW : search_result_counter);
 
         menu_clear_screen();
         menu_draw();

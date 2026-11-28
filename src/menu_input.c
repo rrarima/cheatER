@@ -114,6 +114,7 @@ void menu_input_copy_menu(unsigned int pad_buttons) {
 void menu_input(void) {
     unsigned int pad_buttons;
     pad.Buttons = 0;
+    cheat_delete_armed = 0;
     menu_draw();
 
     //Loop for input
