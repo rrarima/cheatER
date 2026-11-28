@@ -9,6 +9,7 @@
 #include <pspmodulemgr.h>
 #include <pspsdk.h>
 #include <pspthreadman.h>
+#include <pspusb.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -25,6 +26,8 @@
 #include "pointer.h"
 #include "screenshot.h"
 #include "search.h"
+#include "settings.h"
+#include "watch.h"
 
 #define CFG_TRIGGER_KEY_OFFSET 11
 #define CFG_MENU_KEY_OFFSET 15
@@ -48,6 +51,7 @@
 #define DISC_POLL_US 1000
 #define VRAM_POLL_US 1500
 #define IDLE_WAIT_US 500000
+#define ONE_FRAME_US 16000
 #define WAIT_STEP_US 10000
 
 PSP_MODULE_INFO("cheatER", 0x3007, 1, 0);
@@ -128,6 +132,11 @@ static void run_menu(void) {
     pointer_regions_refresh();// modules can load and unload between levels
     menu_input();
     menu_back_buffer_close();
+    // Writing to the Memory Stick while a PC has it over USB can break its files
+    if (!(sceUsbGetState() & PSP_USB_ACTIVATED)) {
+        settings_save_if_changed();
+        watch_save_if_changed();
+    }
     game_resume(thid);
 
     sceDisplaySetFrameBufferInternal(0, 0, MENU_FRAMEBUFFER_WIDTH, 0, 1);
@@ -144,7 +153,9 @@ int main_thread() {
     screenshot_path_init();
     psid_patch_apply();
     read_game_id();
+    settings_load();
     cheat_load();
+    watch_load_for_this_game();
 
     pspDebugScreenInitEx((void *) FRAMEBUFFER_BASE, 0, 0);
     vram = NULL;
@@ -159,16 +170,21 @@ int main_thread() {
             continue;
         }
 
+        unsigned int wait_us = !cheat_hz ? IDLE_WAIT_US : cheat_hz;
+
         if (menu_drawn) {
             run_menu();
-        } else if ((cheat_hz != 0) || (cheat_flash)) {
-            cheat_apply(-1);
-            if (cheat_flash > 0) cheat_flash--;
+        } else {
+            if ((cheat_hz != 0) || (cheat_flash)) {
+                cheat_apply(-1);
+                if (cheat_flash > 0) cheat_flash--;
+            }
+            if (cheat_reapply_conditional_cheats() && (wait_us > ONE_FRAME_US)) wait_us = ONE_FRAME_US;
         }
 
         screenshot_handle_request();
 
-        main_loop_wait(!cheat_hz ? IDLE_WAIT_US : cheat_hz);
+        main_loop_wait(wait_us);
     }
     return 0;
 }

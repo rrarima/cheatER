@@ -17,6 +17,7 @@ typedef struct Cheat {
 } Cheat;
 
 // Block flags
+#define FLAG_LINE_KIND (7 << 0)
 #define FLAG_REAL (1 << 3) // The file gave this line a real address (0x08......), so save it back that way
 #define FLAG_DMA (1 << 4)
 #define FLAG_FREEZE (1 << 5)
@@ -25,10 +26,29 @@ typedef struct Cheat {
 #define FLAG_WORD (1 << 6)
 #define FLAG_BYTE (0 << 6)
 
+// The file format for these lines is in docs/03-code-formats.md
+#define LINE_WRITE 0
+#define LINE_JOKER 1
+#define LINE_JOKER_NOT 2
+#define LINE_END_IF 3
+#define LINE_IF_EQUAL 4
+#define LINE_IF_NOT_EQUAL 5
+#define LINE_IF_LESS 6
+#define LINE_IF_GREATER 7
+
+#define JOKER_LINE_ADDRESS 0xFFFFFFFE
+#define JOKER_NOT_LINE_ADDRESS 0xFFFFFFFD
+#define END_IF_LINE_ADDRESS 0xFFFFFFFC
+
+#define LINE_KIND(b) ((b)->flags & FLAG_LINE_KIND)
+#define LINE_IS_IF(b) (LINE_KIND(b) >= LINE_IF_EQUAL)
+#define LINE_HAS_NO_ADDRESS(b) (((b)->flags & FLAG_DMA) || ((LINE_KIND(b) != LINE_WRITE) && !LINE_IS_IF(b)))
+
 // Cheat flags
 #define FLAG_SELECTED (1 << 0)//If selected, will be disabled/enabled by music button
 #define FLAG_CONSTANT (1 << 1)//If 1, cheat is constantly on regardless of music button
 #define FLAG_FRESH (1 << 2)   //Cheat was just recently enabled/disabled
+#define FLAG_MARKED_FOR_DELETE (1 << 3)
 
 #define BLOCK_MAX 2048
 
@@ -63,8 +83,14 @@ extern unsigned char cheat_real_default; // New cheats use real addresses (Setti
 extern unsigned int cheat_no;      // Counter used to name "NEW CHEAT %d"
 
 unsigned int char2hex(unsigned char *data, unsigned int *type);
-void cheat_new(unsigned char size, unsigned int address, unsigned int value);
+// `address` is cheat format. These return 0 when there's no room left.
+int cheat_new(unsigned char size, unsigned int address, unsigned int value);
+int cheat_add_line_to_last_cheat(unsigned char size, unsigned int address, unsigned int value);
 unsigned int block_add(int fd, unsigned char *data);
+unsigned int cheat_line_file_address(const Block *b);
+int cheat_is_active(unsigned int cheat_index);
+int cheat_reapply_conditional_cheats(void);
+unsigned int cheat_remove_marked_from_list(void);
 void cheat_toggle(unsigned int cheat_index, unsigned char enable);
 void cheat_enable(unsigned int cheat_index);
 void cheat_disable(unsigned int cheat_index);

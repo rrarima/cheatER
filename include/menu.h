@@ -11,6 +11,7 @@ enum MenuTab {
     TAB_MEM_VIEW,
     TAB_DECODER,
     TAB_TOOLS,
+    TAB_WATCH,
     TAB_SETTINGS,
     TAB_COUNT
 };
@@ -33,7 +34,11 @@ enum EditorReturn {
     EDITOR_RETURN_SETTINGS = 3     // Settings, on the "Add Empty Cheat?" row
 };
 
-#define LINE_CLEAR(line)                                                                    \
+// Kernel button data also has bits that are always on (Memory Stick in, UMD in), so mask with this
+// before asking "is any button pressed?"
+#define PLAYER_BUTTONS 0x0000FFFF
+
+#define LINE_CLEAR(line)                                                                  \
     pspDebugScreenSetXY(0, line);                                                            \
     pspDebugScreenPuts("                                                                   "); \
     pspDebugScreenSetXY(0, line);
@@ -78,7 +83,11 @@ extern unsigned char track_pause;
 
 extern unsigned char cheat_button_age_x;
 extern unsigned char cheat_button_age_y;
-extern unsigned char copy_menu;//0=Menu Off, 1=Menu On, Copy selected, 2=Menu On, Paste selected
+#define COPY_MENU_CLOSED 0
+#define COPY_CHOICE_COPY 1
+#define COPY_CHOICE_PASTE 2
+#define COPY_CHOICE_WATCH 3
+extern unsigned char copy_menu; // COPY_MENU_CLOSED or the COPY_CHOICE_* the cursor is on
 extern unsigned int copy_data;
 
 extern unsigned char lol_init;

@@ -14,12 +14,14 @@
 #include "mips.h"
 #include "pointer.h"
 #include "search.h"
+#include "watch.h"
+#include "writers.h"
 
 #define CHEAT_ROWS_EITHER_SIDE 11
 #define SEARCH_OPTION_ROWS_EITHER_SIDE 12
-#define SETTINGS_OPTION_COUNT 12
+#define SETTINGS_OPTION_COUNT 13
 
-#define TOOLS_RESULT_ROWS_EITHER_SIDE 6
+#define TOOLS_RESULT_ROWS_EITHER_SIDE 5
 
 #define SKIP_BROWSER_ADDRESS "          "
 #define SKIP_BROWSER_BYTES "                                  "
@@ -31,18 +33,44 @@ static void menu_draw_caret(void) {
     pspDebugScreenPuts("^");
 }
 
+static void menu_draw_watch_name_on_row(unsigned int row_address, unsigned int row_bytes) {
+    int index = watch_find_in_range(row_address, row_address + row_bytes);
+    if (index < 0) return;
+    pspDebugScreenSetXY(0, 31);
+    pspDebugScreenSetTextColor(COLOR_YELLOW);
+    snprintf(buffer, sizeof(buffer), "Label: %s at 0x%08X", watch_list[index].name[0] ? watch_list[index].name : "(watched)",
+             watch_list[index].cached_address);
+    pspDebugScreenPuts(buffer);
+}
+
 static void menu_draw_true_false(int value) {
     pspDebugScreenPuts(value ? "True\n" : "False\n");
 }
 
 static void menu_draw_cheat_state_tag(unsigned int flags) {
-    if (flags & FLAG_SELECTED) {
-        pspDebugScreenPuts("  [ON]     ");
-    } else if (flags & FLAG_CONSTANT) {
-        pspDebugScreenPuts("  [ALWAYS] ");
+    if (flags & FLAG_MARKED_FOR_DELETE) {
+        pspDebugScreenSetTextColor(COLOR_YELLOW);
+        pspDebugScreenPuts("*");
     } else {
-        pspDebugScreenPuts("           ");
+        pspDebugScreenPuts(" ");
     }
+    pspDebugScreenSetTextColor(COLOR_GREY);
+    if (flags & FLAG_SELECTED) {
+        pspDebugScreenPuts(" [ON]     ");
+    } else if (flags & FLAG_CONSTANT) {
+        pspDebugScreenPuts(" [ALWAYS] ");
+    } else {
+        pspDebugScreenPuts("          ");
+    }
+}
+
+static unsigned int menu_cheats_marked(void) {
+    unsigned int counter;
+    unsigned int marked = 0;
+    for (counter = 0; counter < cheat_total; counter++) {
+        if (cheat[counter].flags & FLAG_MARKED_FOR_DELETE) marked++;
+    }
+    return marked;
 }
 
 static unsigned int menu_cheat_name_colour(unsigned int flags, int is_selected_row) {
@@ -57,11 +85,20 @@ static unsigned int menu_cheat_name_colour(unsigned int flags, int is_selected_r
 }
 
 static void menu_draw_delete_confirmation(void) {
+    unsigned int marked = menu_cheats_marked();
+
     LINE_CLEAR(31);
     pspDebugScreenSetTextColor(COLOR_RED);
-    pspDebugScreenPuts("Delete '");
-    pspDebugScreenPuts((const char *) cheat[cheat_selected].name);
-    pspDebugScreenPuts("'?  X = Yes  Other = No");
+    if (marked) {
+        snprintf(buffer, sizeof(buffer), "Delete the %u marked cheats?", marked);
+        pspDebugScreenPuts(buffer);
+    } else {
+        pspDebugScreenPuts("Delete '");
+        pspDebugScreenPuts((const char *) cheat[cheat_selected].name);
+        pspDebugScreenPuts("'?");
+    }
+    LINE_CLEAR(32);
+    pspDebugScreenPuts("X = Yes, delete from the list and the .txt   Any other = No");
 }
 
 void menu_draw_cheats_tab(void) {
@@ -85,9 +122,10 @@ void menu_draw_cheats_tab(void) {
     pspDebugScreenSetXY(0, 31);
     pspDebugScreenPuts(">< = Toggle On/Off; [] = Always On; /\\ = Edit Cheat");
     pspDebugScreenSetXY(0, 32);
-    pspDebugScreenPuts("[ON] = Turns on with the Music button  [ALWAYS] = Stays on");
+    pspDebugScreenPuts("START = Mark (hold to mark a run)  [ON] = Music button  [ALWAYS]");
     pspDebugScreenSetXY(0, HELP_LINE);
-    pspDebugScreenPuts("() = Cancel/Return to Game   SELECT = Delete Cheat");
+    pspDebugScreenPuts(menu_cheats_marked() ? "() = Return to Game   SELECT = Delete Marked Cheats"
+                                            : "() = Return to Game   SELECT = Delete Cheat");
 
     if ((cheat_delete_armed) && (cheat_total)) menu_draw_delete_confirmation();
 }
@@ -158,7 +196,7 @@ static void menu_draw_search_history(void) {
         pspDebugScreenSetTextColor(COLOR_ROW_CURSOR - older_search_fade);
 
         pspDebugScreenPuts(search_mode_name[search_history[scounter + 1].std_val]);
-        if (search_history[scounter + 1].std_val > 3) {
+        if (search_mode_uses_typed_value(search_history[scounter + 1].std_val)) {
             menu_draw_value_columns(&search_history[scounter + 1].hak_val, search_history[scounter + 1].flags, 1);
         }
 
@@ -248,11 +286,13 @@ void menu_draw_browser_tab(void) {
         counter++;
     }
 
+    menu_draw_watch_name_on_row(browse_address + (browse_y * browse_lines), browse_lines);
+
     pspDebugScreenSetTextColor(COLOR_HELP);
     pspDebugScreenSetXY(0, 32);
     pspDebugScreenPuts(">< = Edit On/Off; \\|/ /|\\ <- -> = Cycle/Scroll; [] = Teleport Cursor");
     pspDebugScreenSetXY(0, HELP_LINE);
-    pspDebugScreenPuts("[] + Analog/Digital = Scroll; () = Cancel/Return to Game");
+    pspDebugScreenPuts("[] + Analog = Scroll; START = Undo Edit; SELECT = Copy/Watch");
 }
 
 void menu_draw_decoder_tab(void) {
@@ -298,9 +338,11 @@ void menu_draw_decoder_tab(void) {
         counter++;
     }
 
+    menu_draw_watch_name_on_row(decode_address + (decode_y * 4), 4);
+
     pspDebugScreenSetTextColor(COLOR_HELP);
     pspDebugScreenSetXY(0, 32);
-    pspDebugScreenPuts(">< = Edit On/Off; \\|/ /|\\ <- -> = Cycle/Scroll;");
+    pspDebugScreenPuts(">< = Edit On/Off; \\|/ /|\\ <- -> = Cycle/Scroll; START = Undo Edit");
     pspDebugScreenSetXY(0, HELP_LINE);
     pspDebugScreenPuts("[] + Analog/Digital = Scroll; () = Cancel/Return to Game");
 }
@@ -319,16 +361,16 @@ static void menu_draw_tools_options(unsigned int origin) {
     for (counter = 0; counter < TOOLS_ROWS; counter++) {
         pspDebugScreenSetTextColor((cheat_selected == counter) ? COLOR_RED : COLOR_GREY);
         switch (counter) {
-            case 0:
+            case TOOLS_ROW_ADDRESS:
                 snprintf(buffer, sizeof(buffer), "  Address:    0x%08X  (cheat 0x%08X)\n", origin, origin - USER_MEM_BASE);
                 pspDebugScreenPuts(buffer);
                 if ((cheat_selected == TOOLS_ROW_ADDRESS) && ext_selected[3]) menu_draw_address_digit_cursor();
                 break;
-            case 1:
+            case TOOLS_ROW_MAX_OFFSET:
                 snprintf(buffer, sizeof(buffer), "  Max offset: 0x%X\n", ptr_range);
                 pspDebugScreenPuts(buffer);
                 break;
-            case 2:
+            case TOOLS_ROW_SCAN:
                 if (ptr_depth) {
                     snprintf(buffer, sizeof(buffer), "  Scan for pointers (level %u, to 0x%08X)\n", ptr_depth + 1, ptr_target);
                     pspDebugScreenPuts(buffer);
@@ -336,13 +378,16 @@ static void menu_draw_tools_options(unsigned int origin) {
                     pspDebugScreenPuts("  Scan for pointers\n");
                 }
                 break;
-            case 3:
+            case TOOLS_ROW_RECHECK:
                 pspDebugScreenPuts("  Re-check (after a level change, set Address to the new one)\n");
                 break;
-            case 4:
+            case TOOLS_ROW_ADD_ORIGIN_CHEAT:
                 pspDebugScreenPuts("  Add Address as a plain cheat\n");
                 break;
-            case 5:
+            case TOOLS_ROW_FIND_WRITERS:
+                pspDebugScreenPuts("  Find code that writes to Address\n");
+                break;
+            case TOOLS_ROW_RESET:
                 pspDebugScreenPuts("  Start over\n");
                 break;
         }
@@ -398,6 +443,37 @@ static void menu_draw_tools_pointer_list(void) {
     }
 }
 
+static void menu_draw_tools_writer_list(void) {
+    unsigned int counter;
+
+    pspDebugScreenSetTextColor(COLOR_GREY);
+    pspDebugScreenPuts("--------------------------------------------------------------------");
+    snprintf(buffer, sizeof(buffer), "  %u writers found, %u shown. S = address_is_certain, ? = maybe\n", writer_found, writer_count);
+    pspDebugScreenPuts(buffer);
+
+    for (counter = 0; counter < writer_count; counter++) {
+        unsigned int row = TOOLS_ROWS + counter;
+        unsigned int pc = writer_list[counter].pc;
+        int selected_writer = (cheat_selected >= TOOLS_ROWS) ? (int) (cheat_selected - TOOLS_ROWS) : 0;
+
+        if (menu_row_hidden((int) counter, selected_writer, TOOLS_RESULT_ROWS_EITHER_SIDE, (int) writer_count)) {
+            continue;
+        }
+        if (writer_list[counter].address_is_certain) {
+            pspDebugScreenSetTextColor((cheat_selected == row) ? COLOR_RED : COLOR_GREEN);
+            pspDebugScreenPuts("  S ");
+        } else {
+            pspDebugScreenSetTextColor((cheat_selected == row) ? COLOR_RED : COLOR_GREY);
+            pspDebugScreenPuts("  ? ");
+        }
+        snprintf(buffer, sizeof(buffer), "0x%08X  ", pc);
+        pspDebugScreenPuts(buffer);
+        mips_decode(*((volatile unsigned int *) pc));
+        pspDebugScreenPuts(buffer);
+        pspDebugScreenPuts("\n");
+    }
+}
+
 static void menu_draw_tools_help(void) {
     LINE_CLEAR(HELP_LINE);
     pspDebugScreenSetTextColor(COLOR_HELP);
@@ -408,6 +484,8 @@ static void menu_draw_tools_help(void) {
         pspDebugScreenPuts("<- -> = Smaller/Bigger; () = Return to Game");
     } else if (cheat_selected < TOOLS_ROWS) {
         pspDebugScreenPuts(">< = Select; () = Return to Game");
+    } else if (tools_list == TOOLS_LIST_WRITERS) {
+        pspDebugScreenPuts(">< = Add NOP Cheat; /\\ = Show in Decoder; () = Return to Game");
     } else {
         pspDebugScreenPuts(">< = Add as Cheat; /\\ = Go a Level Deeper; () = Return to Game");
     }
@@ -423,7 +501,11 @@ void menu_draw_tools_tab(void) {
 
     menu_draw_tools_options(origin);
     menu_draw_tools_address_kind(value, is_static);
-    menu_draw_tools_pointer_list();
+    if (tools_list == TOOLS_LIST_WRITERS) {
+        menu_draw_tools_writer_list();
+    } else {
+        menu_draw_tools_pointer_list();
+    }
 
     if (ptr_status[0]) {
         LINE_CLEAR(32);
@@ -432,6 +514,79 @@ void menu_draw_tools_tab(void) {
     }
 
     menu_draw_tools_help();
+}
+
+static void menu_draw_watch_value(const WatchEntry *w) {
+    switch (w->width_flags & FLAG_DWORD) {
+        case FLAG_BYTE: {
+            unsigned int v = *((volatile unsigned char *) w->cached_address);
+            snprintf(buffer, sizeof(buffer), "0x%02X        %-11u", v, v);
+            break;
+        }
+        case FLAG_WORD: {
+            unsigned int v = *((volatile unsigned short *) w->cached_address);
+            snprintf(buffer, sizeof(buffer), "0x%04X      %-11u", v, v);
+            break;
+        }
+        default: {
+            unsigned int v = *((volatile unsigned int *) w->cached_address);
+            snprintf(buffer, sizeof(buffer), "0x%08X  %-11u", v, v);
+            break;
+        }
+    }
+    pspDebugScreenPuts(buffer);
+    if ((w->width_flags & FLAG_DWORD) == FLAG_DWORD) {
+        f_cvt(w->cached_address, buffer, sizeof(buffer), 4, MODE_GENERIC);
+        pspDebugScreenPuts(buffer);
+    }
+}
+
+void menu_draw_watch_tab(void) {
+    unsigned int counter;
+
+    pspDebugScreenSetTextColor(COLOR_GREY);
+    pspDebugScreenPuts("  Name             Address     Hex         Dec        Float\n");
+
+    if (!watch_count) {
+        pspDebugScreenSetTextColor(COLOR_WHITE);
+        pspDebugScreenPuts("\n  Nothing watched yet.\n\n");
+        pspDebugScreenSetTextColor(COLOR_GREY);
+        pspDebugScreenPuts("  On an address in Mem View, the Decoder, search results, Tools or\n");
+        pspDebugScreenPuts("  the cheat editor, press SELECT and pick Watch Address.\n");
+        pspDebugScreenPuts("  Or copy an address, come here, SELECT and Paste Address.\n");
+    }
+
+    for (counter = 0; counter < watch_count; counter++) {
+        const WatchEntry *w = &watch_list[counter];
+        int selected = (counter == cheat_selected);
+
+        menu_set_row_colour(selected);
+        snprintf(buffer, sizeof(buffer), "  %-16s 0x%08X  ", w->name[0] ? w->name : "-", w->cached_address);
+        pspDebugScreenPuts(buffer);
+        menu_draw_watch_value(w);
+        pspDebugScreenPuts("\n");
+
+        if (selected && ext_selected[3]) {
+            unsigned int x;
+            pspDebugScreenPuts("  ");
+            for (x = 0; x < ext_selected[2]; x++) pspDebugScreenPuts(" ");
+            menu_draw_caret();
+            pspDebugScreenPuts("\n");
+        }
+    }
+
+    pspDebugScreenSetTextColor(COLOR_HELP);
+    LINE_CLEAR(31);
+    LINE_CLEAR(32);
+    LINE_CLEAR(HELP_LINE);
+    if (ext_selected[3]) {
+        pspDebugScreenPuts("<- -> = Letter; \\|/ /|\\ = Change Letter; >< = Done");
+    } else {
+        pspDebugScreenSetXY(0, 32);
+        pspDebugScreenPuts(">< = Rename; [] = Size; /\\ = Remove; START = Add as Cheat");
+        pspDebugScreenSetXY(0, HELP_LINE);
+        pspDebugScreenPuts("SELECT = Copy/Paste/Watch; () = Return to Game");
+    }
 }
 
 void menu_draw_settings_tab(void) {
@@ -487,6 +642,9 @@ void menu_draw_settings_tab(void) {
             case 11:
                 pspDebugScreenPuts("  Reload cheats\n");
                 break;
+            case 12:
+                pspDebugScreenPuts("  Import CWCheat codes (cheat.db)\n");
+                break;
         }
         counter++;
     }
@@ -517,7 +675,7 @@ void menu_draw_settings_tab(void) {
             pspDebugScreenPuts("If enabled, REAL PSP hardware addresses will be used in Decoder");
             break;
         case 7:
-            pspDebugScreenPuts("New cheats are saved with real 0x08...... addresses (like PS2DIS)");
+            pspDebugScreenPuts("New cheats and search results use real 0x08...... addresses");
             break;
         case 8:
             LINE_CLEAR(31);
@@ -534,7 +692,16 @@ void menu_draw_settings_tab(void) {
         case 11:
             pspDebugScreenPuts("Reload the cheat file (turns cheats OFF first)");
             break;
+        case 12:
+            pspDebugScreenPuts("Adds this game's codes from seplugins/cheatER/ or cwcheat/cheat.db");
+            LINE_CLEAR(32);
+            pspDebugScreenPuts("Then Save cheats to keep them. Codes cheatER can't run are skipped");
+            break;
     }
+    pspDebugScreenSetXY(0, 30);
+    pspDebugScreenSetTextColor(COLOR_GREY);
+    pspDebugScreenPuts("Settings are saved to seplugins/cheatER/settings.txt");
+    pspDebugScreenSetTextColor(COLOR_HELP);
     LINE_CLEAR(HELP_LINE);
     if (!adjusts_with_left_right) {
         pspDebugScreenPuts(">< = Toggle; () = Cancel/Return to Game");

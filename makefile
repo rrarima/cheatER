@@ -25,6 +25,10 @@ OBJS = \
 	$(SRCDIR)/usb.o \
 	$(SRCDIR)/module.o \
 	$(SRCDIR)/pointer.o \
+	$(SRCDIR)/cwcheat.o \
+	$(SRCDIR)/settings.o \
+	$(SRCDIR)/watch.o \
+	$(SRCDIR)/writers.o \
 	exports.o
 
 # Firmware version the PSPSDK headers target (was #define _PSP_FW_VERSION 150 in crt0_prx.c)

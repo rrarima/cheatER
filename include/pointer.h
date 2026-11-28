@@ -26,9 +26,16 @@ enum ToolsRow {
     TOOLS_ROW_SCAN,
     TOOLS_ROW_RECHECK,
     TOOLS_ROW_ADD_ORIGIN_CHEAT,
+    TOOLS_ROW_FIND_WRITERS,
     TOOLS_ROW_RESET,
     TOOLS_ROWS
 };
+
+enum ToolsList {
+    TOOLS_LIST_POINTERS = 0,
+    TOOLS_LIST_WRITERS
+};
+extern unsigned char tools_list;
 
 extern PtrCandidate ptr_list[PTR_MAX];
 extern unsigned int ptr_count;      // Pointers in ptr_list
@@ -45,6 +52,8 @@ extern char ptr_status[64];         // Last result message, shown above the help
 void pointer_regions_refresh(void);
 // Is `real` inside a loaded game module (so it never moves)?
 int pointer_is_static(unsigned int real);
+// Returns 0 once `index` is past the last game module
+int pointer_module_code(unsigned int index, unsigned int *code_start, unsigned int *code_end, unsigned int *gp);
 
 // Scan RAM for pointers to ptr_target. Returns 1, or 0 if the player held () to abort.
 int pointer_scan(void);

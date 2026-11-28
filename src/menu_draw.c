@@ -180,7 +180,7 @@ void menu_draw_welcome(void) {
 void menu_draw_tab_bar(void) {
     //The order here must match enum MenuTab in menu.h
     pspDebugScreenSetTextColor(tab_selected == TAB_CHEATS ? COLOR_WHITE : COLOR_GREY);
-    pspDebugScreenPuts("[Cheats List] ");
+    pspDebugScreenPuts("[Cheats] ");
     pspDebugScreenSetTextColor(tab_selected == TAB_SEARCHER ? COLOR_WHITE : COLOR_GREY);
     pspDebugScreenPuts("[Searcher] ");
     pspDebugScreenSetTextColor(tab_selected == TAB_MEM_VIEW ? COLOR_WHITE : COLOR_GREY);
@@ -189,109 +189,66 @@ void menu_draw_tab_bar(void) {
     pspDebugScreenPuts("[Decoder] ");
     pspDebugScreenSetTextColor(tab_selected == TAB_TOOLS ? COLOR_WHITE : COLOR_GREY);
     pspDebugScreenPuts("[Tools] ");
+    pspDebugScreenSetTextColor(tab_selected == TAB_WATCH ? COLOR_WHITE : COLOR_GREY);
+    pspDebugScreenPuts("[Watch] ");
     pspDebugScreenSetTextColor(tab_selected == TAB_SETTINGS ? COLOR_WHITE : COLOR_GREY);
-    pspDebugScreenPuts("[Settings] ");
+    pspDebugScreenPuts("[Settings]");
     pspDebugScreenSetTextColor(COLOR_GREY);
     pspDebugScreenPuts("\n--------------------------------------------------------------------");
 }
 
+#define COPY_BOX_X 25
+#define COPY_BOX_Y 15
+#define COPY_BOX_INSIDE 16
+#define FONT_BOX_LEFT_EDGE 0xC9
+#define FONT_BOX_RIGHT_EDGE 0xC6
+#define FONT_BOX_LINE 0xC3
+
+static void copy_box_edge(unsigned char c) {
+    pspDebugScreenSetBackColor(COLOR_BLACK);
+    pspDebugScreenSetTextColor(COLOR_SKY_BLUE);
+    snprintf(buffer, sizeof(buffer), "%c", c);
+    pspDebugScreenPuts(buffer);
+}
+
+static void copy_box_line(unsigned int y, unsigned char left, unsigned char fill, unsigned char right,
+                          unsigned int back) {
+    unsigned int i;
+    pspDebugScreenSetXY(COPY_BOX_X, y);
+    copy_box_edge(left);
+    pspDebugScreenSetBackColor(back);
+    for (i = 0; i < COPY_BOX_INSIDE; i++) buffer[i] = fill;
+    buffer[COPY_BOX_INSIDE] = 0;
+    pspDebugScreenPuts(buffer);
+    copy_box_edge(right);
+}
+
+static void copy_box_option(unsigned int y, unsigned int choice, const char *text) {
+    pspDebugScreenSetXY(COPY_BOX_X, y);
+    copy_box_edge(FONT_BOX_LEFT_EDGE);
+    pspDebugScreenPuts(" ");
+    pspDebugScreenSetTextColor((copy_menu == choice) ? COLOR_RED : COLOR_SKY_BLUE);
+    pspDebugScreenPuts((copy_menu == choice) ? ">" : " ");
+    pspDebugScreenSetTextColor(COLOR_SKY_BLUE);
+    pspDebugScreenPuts(text);
+    copy_box_edge(FONT_BOX_RIGHT_EDGE);
+}
+
 void menu_draw_copy_menu(void) {
-    pspDebugScreenSetXY(25, 15);
-    pspDebugScreenSetBackColor(COLOR_BLACK);
-    pspDebugScreenSetTextColor(COLOR_SKY_BLUE);
-    snprintf(buffer, sizeof(buffer), "%c", 0xC9);
-    pspDebugScreenPuts(buffer);
-    pspDebugScreenSetBackColor(COLOR_BLUE);
-    pspDebugScreenSetTextColor(COLOR_SKY_BLUE);
-    snprintf(buffer, sizeof(buffer), "%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c", 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3,
-            0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3);
-    pspDebugScreenPuts(buffer);
-    pspDebugScreenSetBackColor(COLOR_BLACK);
-    pspDebugScreenSetTextColor(COLOR_SKY_BLUE);
-    snprintf(buffer, sizeof(buffer), "%c", 0xC6);
-    pspDebugScreenPuts(buffer);
-    pspDebugScreenSetXY(25, 16);
-    pspDebugScreenSetBackColor(COLOR_BLACK);
-    pspDebugScreenSetTextColor(COLOR_SKY_BLUE);
-    snprintf(buffer, sizeof(buffer), "%c", 0xC9);
-    pspDebugScreenPuts(buffer);
+    copy_box_line(COPY_BOX_Y, FONT_BOX_LEFT_EDGE, FONT_BOX_LINE, FONT_BOX_RIGHT_EDGE, COLOR_BLUE);
+    pspDebugScreenSetXY(COPY_BOX_X, COPY_BOX_Y + 1);
+    copy_box_edge(FONT_BOX_LEFT_EDGE);
     pspDebugScreenSetBackColor(COLOR_BLUE);
     pspDebugScreenSetTextColor(COLOR_WHITE);
-    snprintf(buffer, sizeof(buffer), "%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c", 0x20, 0x20, 0x20, '-', 0x20, 'C', 'o', 'p', 'i', 'e', 'r',
-            0x20, '-', 0x20, 0x20, 0x20);
-    pspDebugScreenPuts(buffer);
-    pspDebugScreenSetBackColor(COLOR_BLACK);
-    pspDebugScreenSetTextColor(COLOR_SKY_BLUE);
-    snprintf(buffer, sizeof(buffer), "%c", 0xC6);
-    pspDebugScreenPuts(buffer);
-    pspDebugScreenSetXY(25, 17);
-    pspDebugScreenSetBackColor(COLOR_BLACK);
-    pspDebugScreenSetTextColor(COLOR_SKY_BLUE);
-    snprintf(buffer, sizeof(buffer), "%c", 0xC9);
-    pspDebugScreenPuts(buffer);
-    pspDebugScreenSetBackColor(COLOR_BLUE);
-    pspDebugScreenSetTextColor(COLOR_WHITE);
-    snprintf(buffer, sizeof(buffer), "%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c", 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
-            0x20, 0x20, 0x20, 0x20, 0x20, 0x20);
-    pspDebugScreenPuts(buffer);
-    pspDebugScreenSetBackColor(COLOR_BLACK);
-    pspDebugScreenSetTextColor(COLOR_SKY_BLUE);
-    snprintf(buffer, sizeof(buffer), "%c", 0xC6);
-    pspDebugScreenPuts(buffer);
-    pspDebugScreenSetXY(25, 18);
-    snprintf(buffer, sizeof(buffer), "%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c", 0xC9, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3,
-            0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC6);
-    pspDebugScreenPuts(buffer);
-    pspDebugScreenSetXY(25, 19);
-    pspDebugScreenSetBackColor(COLOR_BLACK);
-    pspDebugScreenSetTextColor(COLOR_SKY_BLUE);
-    snprintf(buffer, sizeof(buffer), "%c%c", 0xC9, 0x20);
-    pspDebugScreenPuts(buffer);
-    pspDebugScreenSetBackColor(COLOR_BLACK);
-    pspDebugScreenSetTextColor(COLOR_SKY_BLUE);
-    if (copy_menu == 1) {
-        pspDebugScreenSetTextColor(COLOR_RED);
-        pspDebugScreenPuts(">");
-    } else {
-        pspDebugScreenPuts(" ");
-    }
-    pspDebugScreenSetBackColor(COLOR_BLACK);
-    snprintf(buffer, sizeof(buffer), "%c%c%c%c%c%c%c%c%c%c%c%c%c%c", 'C', 'o', 'p', 'y', 0x20, 'A', 'd', 'd', 'r', 'e', 's', 's',
-            0x20, 0x20);
-    pspDebugScreenPuts(buffer);
-    pspDebugScreenSetBackColor(COLOR_BLACK);
-    pspDebugScreenSetTextColor(COLOR_SKY_BLUE);
-    snprintf(buffer, sizeof(buffer), "%c", 0xC6);
-    pspDebugScreenPuts(buffer);
-    pspDebugScreenSetXY(25, 20);
-    pspDebugScreenSetBackColor(COLOR_BLACK);
-    pspDebugScreenSetTextColor(COLOR_SKY_BLUE);
-    snprintf(buffer, sizeof(buffer), "%c%c", 0xC9, 0x20);
-    pspDebugScreenPuts(buffer);
-    pspDebugScreenSetBackColor(COLOR_BLACK);
-    pspDebugScreenSetTextColor(COLOR_SKY_BLUE);
-    if (copy_menu == 2) {
-        pspDebugScreenSetTextColor(COLOR_RED);
-        pspDebugScreenPuts(">");
-    } else {
-        pspDebugScreenPuts(" ");
-    }
-    pspDebugScreenSetBackColor(COLOR_BLACK);
-    snprintf(buffer, sizeof(buffer), "%c%c%c%c%c%c%c%c%c%c%c%c%c%c", 'P', 'a', 's', 't', 'e', 0x20, 'A', 'd', 'd', 'r', 'e', 's',
-            's', 0x20);
-    pspDebugScreenPuts(buffer);
-    pspDebugScreenSetBackColor(COLOR_BLACK);
-    pspDebugScreenSetTextColor(COLOR_SKY_BLUE);
-    snprintf(buffer, sizeof(buffer), "%c", 0xC6);
-    pspDebugScreenPuts(buffer);
-    pspDebugScreenSetXY(25, 21);
-    snprintf(buffer, sizeof(buffer), "%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c", 0xC9, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
-            0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0xC6);
-    pspDebugScreenPuts(buffer);
-    pspDebugScreenSetXY(25, 22);
-    snprintf(buffer, sizeof(buffer), "%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c", 0x20, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3,
-            0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0x20);
-    pspDebugScreenPuts(buffer);
+    pspDebugScreenPuts("   - Copier -   ");
+    copy_box_edge(FONT_BOX_RIGHT_EDGE);
+    copy_box_line(COPY_BOX_Y + 2, FONT_BOX_LEFT_EDGE, ' ', FONT_BOX_RIGHT_EDGE, COLOR_BLUE);
+    copy_box_line(COPY_BOX_Y + 3, FONT_BOX_LEFT_EDGE, FONT_BOX_LINE, FONT_BOX_RIGHT_EDGE, COLOR_BLACK);
+    copy_box_option(COPY_BOX_Y + 4, COPY_CHOICE_COPY, "Copy Address  ");
+    copy_box_option(COPY_BOX_Y + 5, COPY_CHOICE_PASTE, "Paste Address ");
+    copy_box_option(COPY_BOX_Y + 6, COPY_CHOICE_WATCH, "Watch Address ");
+    copy_box_line(COPY_BOX_Y + 7, FONT_BOX_LEFT_EDGE, ' ', FONT_BOX_RIGHT_EDGE, COLOR_BLACK);
+    copy_box_line(COPY_BOX_Y + 8, ' ', FONT_BOX_LINE, ' ', COLOR_BLACK);
     pspDebugScreenSetBackColor(COLOR_BLACK);
     pspDebugScreenSetTextColor(COLOR_SKY_BLUE);
 }
@@ -378,6 +335,9 @@ static void menu_draw_screen(void) {
                 break;
             case TAB_TOOLS:
                 menu_draw_tools_tab();
+                break;
+            case TAB_WATCH:
+                menu_draw_watch_tab();
                 break;
             case TAB_SETTINGS:
                 menu_draw_settings_tab();

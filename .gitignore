@@ -74,3 +74,6 @@ EBOOT.PBP
 .idea/codeStyles/codeStyleConfig.xml
 *.xml
 /.idea*
+
+# PC test build output
+tests/host/build/

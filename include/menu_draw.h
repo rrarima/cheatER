@@ -31,6 +31,7 @@ void menu_draw_searcher_tab(void);
 void menu_draw_browser_tab(void);
 void menu_draw_decoder_tab(void);
 void menu_draw_tools_tab(void);
+void menu_draw_watch_tab(void);
 void menu_draw_settings_tab(void);
 
 #endif // CHEATER_MENU_DRAW_H

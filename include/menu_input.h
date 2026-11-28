@@ -24,6 +24,10 @@ void menu_input_searcher_tab(void);
 void menu_input_browser_tab(void);
 void menu_input_decoder_tab(void);
 void menu_input_tools_tab(void);
+void menu_input_watch_tab(void);
 void menu_input_settings_tab(void);
+
+unsigned char next_search_char(unsigned char letter);
+unsigned char previous_search_char(unsigned char letter);
 
 #endif // CHEATER_MENU_INPUT_H

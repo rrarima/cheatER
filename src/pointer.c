@@ -33,10 +33,16 @@ unsigned int ptr_depth = 0;
 unsigned int ptr_chain[PTR_DEPTH];
 unsigned char ptr_scanned = 0;
 char ptr_status[64] = "";
+unsigned char tools_list = TOOLS_LIST_POINTERS;
 
 static unsigned int region_lo[PTR_REGIONS];
 static unsigned int region_hi[PTR_REGIONS];
 static unsigned int region_count = 0;
+
+static unsigned int module_code_start[PTR_REGIONS];
+static unsigned int module_code_end[PTR_REGIONS];
+static unsigned int module_gp[PTR_REGIONS];
+static unsigned int module_code_count = 0;
 
 static int is_user_ram_address(unsigned int address) {
     return (address >= USER_MEM_START) && (address < USER_MEM_END);
@@ -58,6 +64,7 @@ void pointer_regions_refresh(void) {
     int segment;
 
     region_count = 0;
+    module_code_count = 0;
     if (sceKernelGetModuleIdList(module_ids, sizeof(module_ids), &module_total) < 0) return;
     if (module_total > MODULE_ID_MAX) module_total = MODULE_ID_MAX;
 
@@ -69,10 +76,24 @@ void pointer_regions_refresh(void) {
 
         //Code + data + bss sit together after text_addr; the segments cover any odd layout
         region_add(info.text_addr, info.text_size + info.data_size + info.bss_size);
+        if ((module_code_count < PTR_REGIONS) && info.text_size && is_user_ram_address(info.text_addr & ~UNCACHED)) {
+            module_code_start[module_code_count] = info.text_addr & ~UNCACHED;
+            module_code_end[module_code_count] = module_code_start[module_code_count] + info.text_size;
+            module_gp[module_code_count] = info.gp_value;
+            module_code_count++;
+        }
         for (segment = 0; (segment < info.nsegment) && (segment < MODULE_SEGMENTS_MAX); segment++) {
             region_add((unsigned int) info.segmentaddr[segment], (unsigned int) info.segmentsize[segment]);
         }
     }
+}
+
+int pointer_module_code(unsigned int index, unsigned int *lo, unsigned int *hi, unsigned int *gp) {
+    if (index >= module_code_count) return 0;
+    *lo = module_code_start[index];
+    *hi = module_code_end[index];
+    *gp = module_gp[index];
+    return 1;
 }
 
 int pointer_is_static(unsigned int real) {

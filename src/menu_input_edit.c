@@ -28,8 +28,6 @@
 #define LAST_HEX_DIGIT 7
 #define LAST_DECIMAL_DIGIT 9
 #define LAST_BYTE_INDEX 3
-#define LAST_UNKNOWN_SEARCH_MODE 5
-#define FIRST_VALUE_SEARCH_MODE 4
 
 #define ADD_EMPTY_CHEAT_ROW 1
 
@@ -46,6 +44,7 @@
 #define TEXT_SEARCH_PROGRESS_PAUSE_US 1500
 #define TEXT_SEARCH_ABORT_POLL_US 150000
 #define ERROR_SCREEN_US 3000000
+#define NOTE_SCREEN_US 1500000
 
 enum ValueField {
     FIELD_HEX,
@@ -148,7 +147,7 @@ static void step_selected_address(int direction) {
     int on_last_digit = (ext_selected[2] == LAST_HEX_DIGIT);
     unsigned int step;
 
-    if (target->flags & FLAG_DMA) return;
+    if (LINE_HAS_NO_ADDRESS(target)) return;
 
     if ((width == FLAG_DWORD) && on_last_digit) {
         step = 4;
@@ -326,16 +325,25 @@ void menu_input_edit_cheat(unsigned int pad_buttons) {
 }
 
 static void search_report_error(int status) {
-    if ((status == SEARCH_ERR_SPACE) || (status == SEARCH_ERR_OPEN)) {
+    if ((status == SEARCH_ERR_SPACE) || (status == SEARCH_ERR_OPEN) || (status == SEARCH_ERR_FLOAT_NEEDS_32BIT)) {
         LINE_CLEAR(HELP_LINE);
         pspDebugScreenSetTextColor(COLOR_ERROR);
         if (status == SEARCH_ERR_SPACE) {
             pspDebugScreenPuts("ERROR: MemoryStick out of Space!");
+        } else if (status == SEARCH_ERR_FLOAT_NEEDS_32BIT) {
+            pspDebugScreenPuts("ERROR: Float modes need a 32-bit search");
         } else {
             pspDebugScreenPuts("ERROR: Search file missing or unreadable!");
         }
         sceKernelDelayThread(ERROR_SCREEN_US);
     }
+}
+
+static void search_show_note(const char *text) {
+    LINE_CLEAR(HELP_LINE);
+    pspDebugScreenSetTextColor(COLOR_WHITE);
+    pspDebugScreenPuts(text);
+    sceKernelDelayThread(NOTE_SCREEN_US);
 }
 
 static void search_page_keys(void) {
@@ -378,26 +386,138 @@ static unsigned int search_last_row(void) {
 
 static void search_undo_last_step(void) {
     if (search_no > 0) search_no--;
+    search_marks_clear();
     ext_selected[0] = SEARCH_ROW_VALUE;
     search_window_load(0);
 }
 
-static void search_add_selected_result_as_cheat(void) {
-    unsigned int result = search_address[ext_selected[0] - SEARCH_ROW_FIRST_RESULT];
-
+static unsigned char search_result_size(void) {
     switch (search_history[0].flags & FLAG_DWORD) {
-        case FLAG_DWORD:
-            cheat_new(4, result - USER_MEM_UNCACHED, *((unsigned int *) (result & ~UNCACHED)));
-            break;
         case FLAG_WORD:
-            cheat_new(2, result - USER_MEM_UNCACHED, *((unsigned short *) (result & ~UNCACHED)));
-            break;
+            return 2;
         case FLAG_BYTE:
-            cheat_new(1, result - USER_MEM_UNCACHED, *((unsigned char *) (result & ~UNCACHED)));
-            break;
-        default:
-            break;
+            return 1;
     }
+    return 4;
+}
+
+static unsigned int search_result_value(unsigned int result, unsigned char size) {
+    unsigned int cached = result & ~UNCACHED;
+    switch (size) {
+        case 1:
+            return *((unsigned char *) cached);
+        case 2:
+            return *((unsigned short *) cached);
+    }
+    return *((unsigned int *) cached);
+}
+
+static int search_add_result(unsigned int result, int add_to_last_cheat) {
+    unsigned char size = search_result_size();
+    unsigned int value = search_result_value(result, size);
+    if (add_to_last_cheat) return cheat_add_line_to_last_cheat(size, result - USER_MEM_UNCACHED, value);
+    return cheat_new(size, result - USER_MEM_UNCACHED, value);
+}
+
+static int search_add_selected_result_as_cheat(void) {
+    return search_add_result(search_address[ext_selected[0] - SEARCH_ROW_FIRST_RESULT], 0);
+}
+
+static unsigned int search_cursor_result(void) {
+    return search_window_start + (ext_selected[0] - SEARCH_ROW_FIRST_RESULT);
+}
+
+static unsigned int search_add_marked_results(int as_one_cheat) {
+    unsigned int page_was = search_window_start;
+    unsigned int added = 0;
+    unsigned int index;
+
+    for (index = 0; (index < search_result_counter) && (index < SEARCH_MARK_MAX); index++) {
+        unsigned int page = (index / SEARCH_WINDOW) * SEARCH_WINDOW;
+        if (!search_result_is_marked(index)) continue;
+        if (page != search_window_start) search_window_load(page);
+        if ((index - search_window_start) >= search_window_count) break;
+        if (!search_add_result(search_address[index - search_window_start], as_one_cheat && added)) break;
+        added++;
+    }
+
+    if (as_one_cheat && added) {
+        snprintf((char *) cheat[cheat_total - 1].name, sizeof(cheat[0].name), "%u SEARCH RESULTS", added);
+    }
+    if (search_window_start != page_was) search_window_load(page_was);
+    search_marks_clear();
+    return added;
+}
+
+static void search_mark_all_or_none(void) {
+    unsigned int index;
+    if (search_mark_count) {
+        search_marks_clear();
+        return;
+    }
+    for (index = 0; (index < search_result_counter) && (index < SEARCH_MARK_MAX); index++) {
+        search_mark_result(index, 1);
+    }
+}
+
+static void search_mark_run_to_cursor(void) {
+    unsigned int from = search_mark_run_start;
+    unsigned int to = search_cursor_result();
+    unsigned int index;
+
+    if (from > to) {
+        index = from;
+        from = to;
+        to = index;
+    }
+    for (index = from; index <= to; index++) {
+        if (!search_mark_result(index, 1)) break;
+    }
+}
+
+static void search_report_added(unsigned int added, int as_one_cheat) {
+    char note[64];
+    if (!added) {
+        snprintf(note, sizeof(note), "Nothing added. Mark results with START first (or no room left)");
+    } else if (as_one_cheat) {
+        snprintf(note, sizeof(note), "Added %u results as one cheat (Cheats List)", added);
+    } else {
+        snprintf(note, sizeof(note), "Added %u cheats to the Cheats List", added);
+    }
+    search_show_note(note);
+}
+
+static int search_handle_result_row_buttons(void) {
+    unsigned int index = search_cursor_result();
+
+    if (pad.Buttons & PSP_CTRL_START) {
+        if (!search_mark_result(index, !search_result_is_marked(index))) {
+            search_show_note("Only the first 2048 results can be marked");
+        } else {
+            search_mark_run_start = index;
+            if (ext_selected[0] < search_last_row()) ext_selected[0]++;
+        }
+        redraw_and_repeat_vertical();
+        return 1;
+    }
+    if (pad.Buttons & PSP_CTRL_RTRIGGER) {
+        search_mark_run_to_cursor();
+        redraw_and_wait();
+        return 1;
+    }
+    if (pad.Buttons & PSP_CTRL_LTRIGGER) {
+        search_mark_all_or_none();
+        redraw_and_wait();
+        return 1;
+    }
+    if (pad.Buttons & (PSP_CTRL_TRIANGLE | PSP_CTRL_SQUARE)) {
+        int as_one_cheat = !!(pad.Buttons & PSP_CTRL_SQUARE);
+        search_report_added(search_add_marked_results(as_one_cheat), as_one_cheat);
+        menu_clear_screen();
+        redraw_and_wait();
+        return 1;
+    }
+    return 0;
 }
 
 static void search_open_new_cheat_in_editor(unsigned char editor_return) {
@@ -412,31 +532,98 @@ static void search_open_new_cheat_in_editor(unsigned char editor_return) {
 }
 
 static void search_add_result_and_edit(unsigned char editor_return) {
-    search_add_selected_result_as_cheat();
-    search_open_new_cheat_in_editor(editor_return);
+    if (search_add_selected_result_as_cheat()) {
+        search_open_new_cheat_in_editor(editor_return);
+    } else {
+        search_show_note("No room for more cheats");
+    }
+}
+
+static const unsigned char modes_without_ram_dump[] = {SEARCH_MODE_EXACT, SEARCH_MODE_BETWEEN, SEARCH_MODE_FLOAT_ROUNDS_TO,
+                                                   SEARCH_MODE_FLOAT_BETWEEN};
+#define MODES_WITHOUT_RAM_DUMP_COUNT (sizeof(modes_without_ram_dump) / sizeof(modes_without_ram_dump[0]))
+
+static int search_is_32bit(void) {
+    return (search_history[0].flags & FLAG_DWORD) == FLAG_DWORD;
+}
+
+static int search_can_use_float_mode(int switch_to_32bit_before_first_step) {
+    if (search_is_32bit()) return 1;
+    if (switch_to_32bit_before_first_step && (search_no == 0)) {
+        search_history[0].flags = (search_history[0].flags & ~FLAG_DWORD) | FLAG_DWORD;
+        return 1;
+    }
+    return 0;
+}
+
+static void search_cycle_exact_mode(void) {
+    unsigned int i = 0;
+    unsigned int tries;
+
+    while ((i < MODES_WITHOUT_RAM_DUMP_COUNT) && (modes_without_ram_dump[i] != search_exact_mode)) i++;
+    for (tries = 0; tries < MODES_WITHOUT_RAM_DUMP_COUNT; tries++) {
+        unsigned char mode;
+        i = (i + 1) % MODES_WITHOUT_RAM_DUMP_COUNT;
+        mode = modes_without_ram_dump[i];
+        if (!search_mode_is_float(mode) || search_can_use_float_mode(1)) {
+            search_exact_mode = mode;
+            break;
+        }
+    }
+    search_showing_range_end_b = 0;
+}
+
+static void search_swap_range_ends(void) {
+    unsigned int other = search_history[0].std_val;
+    search_history[0].std_val = search_history[0].hak_val;
+    search_history[0].hak_val = other;
+    search_showing_range_end_b = !search_showing_range_end_b;
+}
+
+static void search_run_step(unsigned char mode, unsigned char unknown) {
+    unsigned int typed = search_history[0].hak_val;
+    unsigned int range_end = search_history[0].std_val;
+
+    if (search_showing_range_end_b) {
+        typed = search_history[0].std_val;
+        range_end = search_history[0].hak_val;
+    }
+    search_history_push(mode);
+    ext_selected[0] = SEARCH_ROW_VALUE;
+    search_report_error(search_step(mode, search_history[0].flags, typed, range_end, unknown));
+    search_window_load(0);
 }
 
 void menu_input_edit_search(unsigned int pad_buttons) {
     if (pad.Buttons & PSP_CTRL_SELECT) {
         open_copy_menu();
     }
-    if (pad.Buttons & PSP_CTRL_SQUARE) {
+    if ((ext_selected[0] >= SEARCH_ROW_FIRST_RESULT) && search_handle_result_row_buttons()) return;
+
+    if ((pad.Buttons & PSP_CTRL_SQUARE) && (ext_selected[0] == SEARCH_ROW_VALUE)) {
         int value_type_locked = (search_no != 0);
 
         if (!value_type_locked) {
             search_history[0].flags = cycle_value_width(search_history[0].flags);
+            if (search_mode_is_float(search_exact_mode) && !search_is_32bit()) search_exact_mode = SEARCH_MODE_EXACT;
         }
+        redraw_and_wait();
+    }
+    if ((pad.Buttons & PSP_CTRL_TRIANGLE) && (ext_selected[0] == SEARCH_ROW_VALUE)) {
+        search_cycle_exact_mode();
+        menu_clear_screen();
+        redraw_and_wait();
+    }
+    if ((pad.Buttons & PSP_CTRL_START) && (ext_selected[0] == SEARCH_ROW_VALUE) &&
+        search_mode_is_range(search_exact_mode)) {
+        search_swap_range_ends();
         redraw_and_wait();
     }
     if (pad.Buttons & PSP_CTRL_CROSS) {
         if (ext_selected[0] == SEARCH_ROW_VALUE) {
             ext_selected[3] = !ext_selected[3];
         } else if (ext_selected[0] == SEARCH_ROW_RUN) {
-            search_history_push(SEARCH_MODE_EXACT);
-            ext_selected[0] = SEARCH_ROW_VALUE;
-            search_report_error(search_step(SEARCH_MODE_EXACT, search_history[0].flags,
-                                            search_history[0].hak_val, 0));
-            search_window_load(0);
+            search_run_step(search_exact_mode, 0);
         } else if (ext_selected[0] == SEARCH_ROW_UNDO) {
             search_undo_last_step();
         } else {
@@ -528,16 +715,26 @@ void menu_input_edit_search(unsigned int pad_buttons) {
 }
 
 static int search_mode_uses_value(void) {
-    return search_mode >= FIRST_VALUE_SEARCH_MODE;
+    return search_mode_uses_typed_value(search_mode);
+}
+
+static void step_diff_search_mode(int direction) {
+    int mode = search_mode;
+    unsigned int tries;
+
+    for (tries = 0; tries < SEARCH_MODE_COUNT; tries++) {
+        mode += direction;
+        if ((mode < 0) || (mode >= SEARCH_MODE_COUNT)) return;
+        if (!search_mode_is_float((unsigned int) mode) || search_can_use_float_mode(0)) break;
+    }
+    search_mode = (unsigned char) mode;
+    search_showing_range_end_b = 0;
+    if (!search_mode_uses_value()) ext_selected[2] = 0;
 }
 
 static void step_diff_search_column(int direction) {
     if (ext_selected[1] == 0) {
-        if (direction > 0) {
-            if (search_mode < LAST_UNKNOWN_SEARCH_MODE) search_mode++;
-        } else {
-            if (search_mode > 0) search_mode--;
-        }
+        step_diff_search_mode(direction);
         return;
     }
     step_hak_val(&search_history[0], (enum ValueField) (ext_selected[1] - 1), direction);
@@ -547,15 +744,17 @@ void menu_input_edit_diff_search(unsigned int pad_buttons) {
     if (pad.Buttons & PSP_CTRL_SELECT) {
         open_copy_menu();
     }
+    if ((ext_selected[0] >= SEARCH_ROW_FIRST_RESULT) && search_handle_result_row_buttons()) return;
+
+    if ((pad.Buttons & PSP_CTRL_START) && (ext_selected[0] == SEARCH_ROW_VALUE) && search_mode_is_range(search_mode)) {
+        search_swap_range_ends();
+        redraw_and_wait();
+    }
     if (pad.Buttons & PSP_CTRL_CROSS) {
         if (ext_selected[0] == SEARCH_ROW_VALUE) {
             ext_selected[3] = !ext_selected[3];
         } else if (ext_selected[0] == SEARCH_ROW_RUN) {
-            search_history_push(search_mode);
-            ext_selected[0] = SEARCH_ROW_VALUE;
-            search_report_error(search_step(search_mode, search_history[0].flags,
-                                            search_history[0].hak_val, 1));
-            search_window_load(0);
+            search_run_step(search_mode, 1);
         } else if (ext_selected[0] == SEARCH_ROW_UNDO) {
             search_undo_last_step();
         } else {
@@ -657,7 +856,7 @@ void menu_input_edit_diff_search(unsigned int pad_buttons) {
 
 
 // Lowercase letters are skipped: the text search upper-cases memory before comparing.
-static unsigned char next_search_char(unsigned char letter) {
+unsigned char next_search_char(unsigned char letter) {
     letter++;
     switch (letter) {
         case 0x01:
@@ -680,7 +879,7 @@ static unsigned char next_search_char(unsigned char letter) {
     return letter;
 }
 
-static unsigned char previous_search_char(unsigned char letter) {
+unsigned char previous_search_char(unsigned char letter) {
     letter--;
     switch (letter) {
         case 0xFF:

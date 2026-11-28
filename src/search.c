@@ -90,6 +90,8 @@ static unsigned int search_cp_no;
 
 unsigned char cheat_search = 0;
 unsigned char search_mode = 0;
+unsigned char search_exact_mode = SEARCH_MODE_EXACT;
+unsigned char search_showing_range_end_b = 0;
 unsigned int search_no = 0;
 unsigned int search_max = 0;
 unsigned int search_history_counter = 0;
@@ -105,7 +107,81 @@ unsigned char *search_mode_name[] = {
         "  3=Less                                                        ",
         "  4=Inc by    ",
         "  5=Dec by    ",
-        "  6=Equal to  "};
+        "  6=Equal to  ",
+        "  7=Between   ",
+        "  8=Greater (+/-)                                               ",
+        "  9=Less (+/-)                                                  ",
+        " 10=Moved >=  ",
+        " 11=Float ~   ",
+        " 12=Float A-B ",
+        " 13=Float Greater                                               ",
+        " 14=Float Less                                                  "};
+
+int search_mode_uses_typed_value(unsigned int mode) {
+    switch (mode) {
+        case SEARCH_MODE_INC_BY:
+        case SEARCH_MODE_DEC_BY:
+        case SEARCH_MODE_EXACT:
+        case SEARCH_MODE_BETWEEN:
+        case SEARCH_MODE_CHANGED_BY_AT_LEAST:
+        case SEARCH_MODE_FLOAT_ROUNDS_TO:
+        case SEARCH_MODE_FLOAT_BETWEEN:
+            return 1;
+    }
+    return 0;
+}
+
+int search_mode_is_range(unsigned int mode) {
+    return (mode == SEARCH_MODE_BETWEEN) || (mode == SEARCH_MODE_FLOAT_BETWEEN);
+}
+
+int search_mode_is_float(unsigned int mode) {
+    return (mode >= SEARCH_MODE_FLOAT_ROUNDS_TO) && (mode <= SEARCH_MODE_FLOAT_LESS);
+}
+
+static inline __attribute__((always_inline)) int mode_compares_with_last_step(unsigned int mode) {
+    switch (mode) {
+        case SEARCH_MODE_EXACT:
+        case SEARCH_MODE_BETWEEN:
+        case SEARCH_MODE_FLOAT_ROUNDS_TO:
+        case SEARCH_MODE_FLOAT_BETWEEN:
+            return 0;
+    }
+    return 1;
+}
+
+int search_mode_compares_with_last_step(unsigned int mode) {
+    return mode_compares_with_last_step(mode);
+}
+
+static unsigned char search_marks[SEARCH_MARK_MAX / 8];
+unsigned int search_mark_count = 0;
+unsigned int search_mark_run_start = 0;
+
+int search_result_is_marked(unsigned int index) {
+    if (index >= SEARCH_MARK_MAX) return 0;
+    return (search_marks[index >> 3] >> (index & 7)) & 1;
+}
+
+int search_mark_result(unsigned int index, int on) {
+    int was;
+    if (index >= SEARCH_MARK_MAX) return 0;
+    was = search_result_is_marked(index);
+    if (on && !was) {
+        search_marks[index >> 3] |= (unsigned char) (1 << (index & 7));
+        search_mark_count++;
+    } else if (!on && was) {
+        search_marks[index >> 3] &= (unsigned char) ~(1 << (index & 7));
+        search_mark_count--;
+    }
+    return 1;
+}
+
+void search_marks_clear(void) {
+    memset(search_marks, 0, sizeof(search_marks));
+    search_mark_count = 0;
+    search_mark_run_start = 0;
+}
 
 void search_history_reset(void) {
     unsigned int row;
@@ -255,36 +331,66 @@ static unsigned int ram_read(unsigned int addr, unsigned int width) {
     }
 }
 
-enum {
-    MODE_SAME,
-    MODE_DIFFERENT,
-    MODE_GREATER,
-    MODE_LESS,
-    MODE_INC_BY_TARGET,
-    MODE_DEC_BY_TARGET,
-    MODE_EQUAL_TO_TARGET
-};
-
-// `old` is the value stored at the last step (ignored for exact searches), `now` is the live value.
-// Always inlined, so a constant `mode` turns into one compare with no switch.
-static inline __attribute__((always_inline)) int search_match(unsigned int mode, unsigned int mask,
-                                                              unsigned int old, unsigned int now,
-                                                              unsigned int target) {
-    switch (mode) {
-        case MODE_SAME:
-            return now == old;
-        case MODE_DIFFERENT:
-            return now != old;
-        case MODE_GREATER:
-            return now > old;
-        case MODE_LESS:
-            return now < old;
-        case MODE_INC_BY_TARGET:
-            return now == ((old + target) & mask);
-        case MODE_DEC_BY_TARGET:
-            return now == ((old - target) & mask);
+static inline __attribute__((always_inline)) int as_signed_for_width(unsigned int v, unsigned int width) {
+    switch (width) {
+        case 1:
+            return (signed char) v;
+        case 2:
+            return (short) v;
         default:
-            return now == (target & mask);
+            return (int) v;
+    }
+}
+
+// Compares floats as whole numbers so the search loop never needs the FPU: negative floats count
+// down from the top bit, so their bits are flipped to keep the order
+static inline __attribute__((always_inline)) unsigned int float_sort_key(unsigned int bits) {
+    return (bits & 0x80000000) ? ~bits : (bits | 0x80000000);
+}
+
+static inline __attribute__((always_inline)) int float_is_nan(unsigned int bits) {
+    return (bits & 0x7FFFFFFF) > 0x7F800000;
+}
+
+// Always inlined, so a constant `mode` turns into one compare with no switch.
+static inline __attribute__((always_inline)) int search_match(unsigned int mode, unsigned int width,
+                                                              unsigned int old, unsigned int now,
+                                                              unsigned int typed, unsigned int range_end) {
+    unsigned int mask = search_mask(width);
+    unsigned int moved;
+
+    switch (mode) {
+        case SEARCH_MODE_SAME:
+            return now == old;
+        case SEARCH_MODE_DIFFERENT:
+            return now != old;
+        case SEARCH_MODE_GREATER:
+            return now > old;
+        case SEARCH_MODE_LESS:
+            return now < old;
+        case SEARCH_MODE_INC_BY:
+            return now == ((old + typed) & mask);
+        case SEARCH_MODE_DEC_BY:
+            return now == ((old - typed) & mask);
+        case SEARCH_MODE_BETWEEN:
+            return (now >= typed) && (now <= range_end);
+        case SEARCH_MODE_GREATER_SIGNED:
+            return as_signed_for_width(now, width) > as_signed_for_width(old, width);
+        case SEARCH_MODE_LESS_SIGNED:
+            return as_signed_for_width(now, width) < as_signed_for_width(old, width);
+        case SEARCH_MODE_CHANGED_BY_AT_LEAST:
+            moved = (unsigned int) (as_signed_for_width(now, width) - as_signed_for_width(old, width));
+            if ((int) moved < 0) moved = -moved;
+            return moved >= typed;
+        case SEARCH_MODE_FLOAT_ROUNDS_TO:
+        case SEARCH_MODE_FLOAT_BETWEEN:
+            return !float_is_nan(now) && (float_sort_key(now) >= typed) && (float_sort_key(now) <= range_end);
+        case SEARCH_MODE_FLOAT_GREATER:
+            return !float_is_nan(now) && !float_is_nan(old) && (float_sort_key(now) > float_sort_key(old));
+        case SEARCH_MODE_FLOAT_LESS:
+            return !float_is_nan(now) && !float_is_nan(old) && (float_sort_key(now) < float_sort_key(old));
+        default:
+            return now == (typed & mask);
     }
 }
 
@@ -324,8 +430,8 @@ static inline __attribute__((always_inline)) void store_slot(unsigned char *p, u
  */
 static inline __attribute__((always_inline)) unsigned int group_match(
         unsigned int mode, unsigned int width, unsigned int in_mask, const unsigned char *now,
-        const unsigned char *old, int packed, unsigned int target, unsigned char *vals, unsigned int *n_out) {
-    unsigned int mask = search_mask(width);
+        const unsigned char *old, int packed, unsigned int typed, unsigned int range_end, unsigned char *vals,
+        unsigned int *n_out) {
     unsigned int out = 0;
     unsigned int n = 0;
     unsigned int k = 0;
@@ -334,10 +440,10 @@ static inline __attribute__((always_inline)) unsigned int group_match(
     while (m) {
         unsigned int j = search_low_bit(m);
         unsigned int v = load_slot(now, j, width);
-        unsigned int o = (mode == SEARCH_MODE_EXACT) ? 0 : load_slot(old, packed ? k : j, width);
+        unsigned int o = !mode_compares_with_last_step(mode) ? 0 : load_slot(old, packed ? k : j, width);
         m &= m - 1;
         k++;
-        if (search_match(mode, mask, o, v, target)) {
+        if (search_match(mode, width, o, v, typed, range_end)) {
             out |= 1u << j;
             store_slot(vals, n, width, v);
             n++;
@@ -349,16 +455,15 @@ static inline __attribute__((always_inline)) unsigned int group_match(
 
 static inline __attribute__((always_inline)) unsigned int group_scan(
         unsigned int mode, unsigned int width, const unsigned char *now, const unsigned char *old,
-        unsigned int target, unsigned char *vals, unsigned int *n_out) {
-    unsigned int mask = search_mask(width);
+        unsigned int typed, unsigned int range_end, unsigned char *vals, unsigned int *n_out) {
     unsigned int out = 0;
     unsigned int n = 0;
     unsigned int j;
 
     for (j = 0; j < SEARCH_SLOTS_PER_GROUP; j++) {
         unsigned int v = load_slot(now, j, width);
-        unsigned int o = (mode == SEARCH_MODE_EXACT) ? 0 : load_slot(old, j, width);
-        if (search_match(mode, mask, o, v, target)) {
+        unsigned int o = !mode_compares_with_last_step(mode) ? 0 : load_slot(old, j, width);
+        if (search_match(mode, width, o, v, typed, range_end)) {
             out |= 1u << j;
             store_slot(vals, n, width, v);
             n++;
@@ -369,18 +474,20 @@ static inline __attribute__((always_inline)) unsigned int group_scan(
 }
 
 // Pick a copy of the group loops made for this mode and width, so the inner loop has no switches.
-#define SEARCH_KEY(width, mode) (((width) << 3) | (mode))
+#define SEARCH_KEY(width, mode) (((width) << 4) | (mode))
+#define SEARCH_INT_CASES(CALL, w)                                                                   \
+    CALL(w, 0) CALL(w, 1) CALL(w, 2) CALL(w, 3) CALL(w, 4) CALL(w, 5) CALL(w, 6) CALL(w, 7)         \
+    CALL(w, 8) CALL(w, 9) CALL(w, 10)
 #define SEARCH_CASES(CALL)                                                                          \
-    CALL(1, 0) CALL(1, 1) CALL(1, 2) CALL(1, 3) CALL(1, 4) CALL(1, 5) CALL(1, 6)                     \
-    CALL(2, 0) CALL(2, 1) CALL(2, 2) CALL(2, 3) CALL(2, 4) CALL(2, 5) CALL(2, 6)                     \
-    CALL(4, 0) CALL(4, 1) CALL(4, 2) CALL(4, 3) CALL(4, 4) CALL(4, 5) CALL(4, 6)
+    SEARCH_INT_CASES(CALL, 1) SEARCH_INT_CASES(CALL, 2) SEARCH_INT_CASES(CALL, 4)                    \
+    CALL(4, 11) CALL(4, 12) CALL(4, 13) CALL(4, 14)
 
 static unsigned int group_scan_any(unsigned int mode, unsigned int width, const unsigned char *now,
-                                   const unsigned char *old, unsigned int target, unsigned char *vals,
-                                   unsigned int *n_out) {
+                                   const unsigned char *old, unsigned int typed, unsigned int range_end,
+                                   unsigned char *vals, unsigned int *n_out) {
     switch (SEARCH_KEY(width, mode)) {
 #define SCAN_CASE(w, md) \
-        case SEARCH_KEY(w, md): return group_scan(md, w, now, old, target, vals, n_out);
+        case SEARCH_KEY(w, md): return group_scan(md, w, now, old, typed, range_end, vals, n_out);
         SEARCH_CASES(SCAN_CASE)
 #undef SCAN_CASE
         default:
@@ -390,11 +497,11 @@ static unsigned int group_scan_any(unsigned int mode, unsigned int width, const 
 }
 
 static unsigned int group_match_any(unsigned int mode, unsigned int width, unsigned int in_mask,
-                                    const unsigned char *now, const unsigned char *old, unsigned int target,
-                                    unsigned char *vals, unsigned int *n_out) {
+                                    const unsigned char *now, const unsigned char *old, unsigned int typed,
+                                    unsigned int range_end, unsigned char *vals, unsigned int *n_out) {
     switch (SEARCH_KEY(width, mode)) {
 #define MATCH_CASE(w, md) \
-        case SEARCH_KEY(w, md): return group_match(md, w, in_mask, now, old, 1, target, vals, n_out);
+        case SEARCH_KEY(w, md): return group_match(md, w, in_mask, now, old, 1, typed, range_end, vals, n_out);
         SEARCH_CASES(MATCH_CASE)
 #undef MATCH_CASE
         default:
@@ -449,7 +556,7 @@ static int out_group_list(unsigned int base, unsigned int mask, const unsigned c
     return 1;
 }
 
-static int search_scan(unsigned int width, unsigned int mode, unsigned int target, int use_dump) {
+static int search_scan(unsigned int width, unsigned int mode, unsigned int typed, unsigned int range_end, int use_dump) {
     unsigned int groups = search_groups(width);
     unsigned int group_bytes = SEARCH_SLOTS_PER_GROUP * width;
     unsigned int check_every = SEARCH_CHECK_EVERY_BYTES / group_bytes;
@@ -477,13 +584,14 @@ static int search_scan(unsigned int width, unsigned int mode, unsigned int targe
             }
         }
 
-        hits = group_scan_any(mode, width, now, old, target, (unsigned char *) vals, &n);
+        hits = group_scan_any(mode, width, now, old, typed, range_end, (unsigned char *) vals, &n);
         if (!out_group(hits, (unsigned char *) vals, n, width)) return SEARCH_ERR_SPACE;
     }
     return SEARCH_OK;
 }
 
-static int search_refine_bitmap(unsigned int width, unsigned int mode, unsigned int target, int to_list) {
+static int search_refine_bitmap(unsigned int width, unsigned int mode, unsigned int typed, unsigned int range_end,
+                                int to_list) {
     unsigned int groups = search_groups(width);
     unsigned int group_bytes = SEARCH_SLOTS_PER_GROUP * width;
     unsigned int check_every = SEARCH_CHECK_EVERY_BYTES / group_bytes;
@@ -517,7 +625,7 @@ static int search_refine_bitmap(unsigned int width, unsigned int mode, unsigned 
             //Packed values can sit at any byte, and a misaligned 2/4-byte load crashes, so copy them out
             memcpy(oldv, p, n_in * width);
             hits = group_match_any(mode, width, in_mask, (const unsigned char *) (base & ~UNCACHED),
-                                   (unsigned char *) oldv, target, (unsigned char *) vals, &n);
+                                   (unsigned char *) oldv, typed, range_end, (unsigned char *) vals, &n);
         }
 
         if (to_list) {
@@ -529,8 +637,8 @@ static int search_refine_bitmap(unsigned int width, unsigned int mode, unsigned 
     return SEARCH_OK;
 }
 
-static int search_refine_list(unsigned int width, unsigned int mode, unsigned int target, unsigned int count) {
-    unsigned int mask = search_mask(width);
+static int search_refine_list(unsigned int width, unsigned int mode, unsigned int typed, unsigned int range_end,
+                              unsigned int count) {
     unsigned int i;
     unsigned int addr;
     unsigned int old;
@@ -549,7 +657,7 @@ static int search_refine_list(unsigned int width, unsigned int mode, unsigned in
         memcpy(&old, rec + 4, width);
 
         now = ram_read(addr, width);
-        if (search_match(mode, mask, old, now, target)) {
+        if (search_match(mode, width, old, now, typed, range_end)) {
             if (!out_record(addr, (unsigned char *) &now, width)) return SEARCH_ERR_SPACE;
         }
     }
@@ -590,7 +698,42 @@ static int search_flush_and_write_hit_count(unsigned char format, unsigned int w
     return search_write_header(format, width, wr.count) && out_flush();
 }
 
-int search_step(unsigned int mode, unsigned int flags, unsigned int target, unsigned char unknown) {
+static unsigned int float_bits(float f) {
+    unsigned int bits;
+    memcpy(&bits, &f, 4);
+    return bits;
+}
+
+static void put_range_ends_in_order_as_sort_keys(unsigned int mode, unsigned int *typed, unsigned int *range_end) {
+    unsigned int swap;
+    float lo;
+    float hi;
+
+    if (mode == SEARCH_MODE_BETWEEN) {
+        if (*typed > *range_end) {
+            swap = *typed;
+            *typed = *range_end;
+            *range_end = swap;
+        }
+    } else if ((mode == SEARCH_MODE_FLOAT_ROUNDS_TO) || (mode == SEARCH_MODE_FLOAT_BETWEEN)) {
+        if (mode == SEARCH_MODE_FLOAT_ROUNDS_TO) {
+            lo = (float) (int) *typed - 0.5f;
+            hi = (float) (int) *typed + 0.5f;
+        } else {
+            lo = (float) (int) *typed;
+            hi = (float) (int) *range_end;
+            if (lo > hi) {
+                float f = lo;
+                lo = hi;
+                hi = f;
+            }
+        }
+        *typed = float_sort_key(float_bits(lo));
+        *range_end = float_sort_key(float_bits(hi));
+    }
+}
+
+int search_step(unsigned int mode, unsigned int flags, unsigned int typed, unsigned int range_end, unsigned char unknown) {
     unsigned int width = search_width(flags);
     unsigned int new_no = search_no + 1;
     unsigned char format = SEARCH_FORMAT_BITMAP;
@@ -637,7 +780,10 @@ int search_step(unsigned int mode, unsigned int flags, unsigned int target, unsi
         }
     }
 
+    // Once a search has started, the width comes from the last step's file, not `flags`
+    if ((status == SEARCH_OK) && search_mode_is_float(mode) && (width != 4)) status = SEARCH_ERR_FLOAT_NEEDS_32BIT;
     if ((status == SEARCH_OK) && !search_write_header(format, width, 0)) status = SEARCH_ERR_SPACE;
+    put_range_ends_in_order_as_sort_keys(mode, &typed, &range_end);
 
     if (status == SEARCH_OK) {
         sceKernelDcacheWritebackInvalidateAll();
@@ -649,11 +795,11 @@ int search_step(unsigned int mode, unsigned int flags, unsigned int target, unsi
         search_last_percent = 0xFFFFFFFF;
 
         if (search_no == 0) {
-            status = search_scan(width, mode, target, unknown);
+            status = search_scan(width, mode, typed, range_end, unknown);
         } else if (list_in) {
-            status = search_refine_list(width, mode, target, in_count);
+            status = search_refine_list(width, mode, typed, range_end, in_count);
         } else {
-            status = search_refine_bitmap(width, mode, target, format == SEARCH_FORMAT_LIST);
+            status = search_refine_bitmap(width, mode, typed, range_end, format == SEARCH_FORMAT_LIST);
         }
 
         if (cpu_freq < SEARCH_FAST_CPU_MHZ) scePowerSetClockFrequency(cpu_freq, cpu_freq, bus_freq);
@@ -667,11 +813,12 @@ int search_step(unsigned int mode, unsigned int flags, unsigned int target, unsi
     sceIoClose(wr.fd);
     search_mem_close();
 
-    if ((status == SEARCH_ERR_SPACE) || (status == SEARCH_ERR_OPEN)) {
+    if ((status == SEARCH_ERR_SPACE) || (status == SEARCH_ERR_OPEN) || (status == SEARCH_ERR_FLOAT_NEEDS_32BIT)) {
         sceIoRemove(name);
         return status;
     }
 
+    search_marks_clear();
     search_no = new_no;
     if (search_max < search_no) search_max = search_no;
     search_result_counter = wr.count;

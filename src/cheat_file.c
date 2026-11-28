@@ -95,14 +95,10 @@ void cheat_load(void) {
         }
         sceIoClose(fd);
     }
+    cheats_in_file = cheat_total;
 }
 
-// The address column of a line as it goes back in the file: pointer lines keep 0xFFFFFFFF,
-// and lines read as real addresses (FLAG_REAL) are written as real addresses again.
-static unsigned int cheat_file_address(Block *b) {
-    if (b->flags & FLAG_DMA) return 0xFFFFFFFF;
-    return (b->flags & FLAG_REAL) ? b->address : (b->address - USER_MEM_BASE);
-}
+unsigned int cheats_in_file = 0;
 
 static void write_cheat_header(int fd, Cheat *c) {
     if (c->flags & FLAG_CONSTANT) {
@@ -117,7 +113,7 @@ static void write_cheat_header(int fd, Cheat *c) {
 }
 
 static void write_block_address(int fd, Block *b) {
-    snprintf(buffer, sizeof(buffer), "0x%08lX ", cheat_file_address(b));
+    snprintf(buffer, sizeof(buffer), "0x%08lX ", cheat_line_file_address(b));
     sceIoWrite(fd, buffer, strlen(buffer));
 }
 
@@ -283,6 +279,7 @@ void cheat_save() {
         }
 
         sceIoClose(fd);
+        cheats_in_file = cheat_total;
     }
 }
 
@@ -311,9 +308,12 @@ static char cheat_line_kind(const char *line, unsigned int length) {
     return (first < length) ? line[first] : '\n';
 }
 
-// Comments and every other cheat are copied across unchanged. The file is only replaced once the new copy is complete.
-// Returns 1 if the file was rewritten, 0 if it was left as it was. Call cheat_reload() afterwards.
-unsigned char cheat_delete(unsigned int index) {
+static int is_marked_cheat_in_file(unsigned int index) {
+    return (index < cheats_in_file) && (cheat[index].flags & FLAG_MARKED_FOR_DELETE);
+}
+
+// The file is only replaced once the new copy is complete
+static int rewrite_cheat_file_without_marked_cheats(void) {
     char line[CHEAT_LINE_MAX];
     unsigned int name_lines_seen = 0;
     unsigned char inside_deleted_cheat = 0;
@@ -342,7 +342,7 @@ unsigned char cheat_delete(unsigned int index) {
         char kind = cheat_line_kind(line, length);
 
         if (kind == '#') {
-            inside_deleted_cheat = (name_lines_seen == index);
+            inside_deleted_cheat = is_marked_cheat_in_file(name_lines_seen);
             name_lines_seen++;
         } else if (kind == ';') {
             inside_deleted_cheat = 0;
@@ -359,13 +359,28 @@ unsigned char cheat_delete(unsigned int index) {
     sceIoClose(temp_fd);
     sceIoClose(fd);
 
-    if (failed || (name_lines_seen <= index)) {
+    if (failed) {
         sceIoRemove(TEMP_FILE_PATH);
         return 0;
     }
 
     replace_cheat_file_with_temp();
     return 1;
+}
+
+int cheat_delete_marked(void) {
+    unsigned int counter;
+    unsigned int marked_in_file = 0;
+
+    for (counter = 0; counter < cheat_total; counter++) {
+        if (is_marked_cheat_in_file(counter)) marked_in_file++;
+    }
+
+    if (marked_in_file) {
+        if (!rewrite_cheat_file_without_marked_cheats()) return CHEAT_FILE_NOT_REWRITTEN;
+        cheats_in_file -= marked_in_file;
+    }
+    return (int) cheat_remove_marked_from_list();
 }
 
 void cheat_reload(void) {

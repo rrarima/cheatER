@@ -22,6 +22,8 @@
 #include "pointer.h"
 #include "search.h"
 #include "usb.h"
+#include "watch.h"
+#include "writers.h"
 
 
 #define STICK_SCROLL_DELAY_US 18750
@@ -43,6 +45,9 @@
 #define NEW_CHEAT_SIZE_BYTES 4
 #define NEW_CHEAT_DEFAULT_OFFSET (USER_MEM_START - USER_MEM_BASE)
 #define CHEAT_HZ_STEP_US 15625
+#define TOOLS_WRITER_OFFSETS 8
+#define WATCH_REDRAW_US 250000
+#define UNDO_MAX 64
 
 
 enum {
@@ -84,7 +89,8 @@ enum {
     SETTING_SAVE_CHEATS,
     SETTING_USB,
     SETTING_RELOAD_CHEATS,
-    SETTING_LAST = SETTING_RELOAD_CHEATS
+    SETTING_IMPORT_CWCHEAT,
+    SETTING_LAST = SETTING_IMPORT_CWCHEAT
 };
 
 static const unsigned int tools_ranges[] = {0x100, 0x400, 0x1000, 0x4000, 0x10000, 0x40000};
@@ -196,16 +202,48 @@ static void clamp_decode_address(void) {
     }
 }
 
-static void menu_input_cheat_delete(void) {
-    if (cheat_delete(cheat_selected)) {
-        cheat_reload();
-        if (cheat_selected >= cheat_total) {
-            cheat_selected = (cheat_total > 0) ? (cheat_total - 1) : 0;
-        }
+static unsigned int cheats_marked_count(void) {
+    unsigned int counter;
+    unsigned int marked = 0;
+    for (counter = 0; counter < cheat_total; counter++) {
+        if (cheat[counter].flags & FLAG_MARKED_FOR_DELETE) marked++;
+    }
+    return marked;
+}
+
+static void cheats_clear_marks(void) {
+    unsigned int counter;
+    for (counter = 0; counter < cheat_total; counter++) cheat[counter].flags &= ~FLAG_MARKED_FOR_DELETE;
+}
+
+static void delete_marked_or_selected_cheats(void) {
+    int deleted;
+
+    if (!cheats_marked_count()) cheat[cheat_selected].flags |= FLAG_MARKED_FOR_DELETE;
+    deleted = cheat_delete_marked();
+    if (deleted == CHEAT_FILE_NOT_REWRITTEN) {
+        cheats_clear_marks();
+        show_message(COLOR_ERROR, "ERROR: Couldn't rewrite the cheat file. Nothing deleted");
+    }
+    if (cheat_selected >= cheat_total) {
+        cheat_selected = (cheat_total > 0) ? (cheat_total - 1) : 0;
     }
     menu_clear_screen();
     menu_draw();
     menu_key_delay(KEY_TAP_DELAY_US);
+}
+
+static void toggle_mark_and_move_down(void) {
+    cheat[cheat_selected].flags ^= FLAG_MARKED_FOR_DELETE;
+    if (cheat_selected + 1 < cheat_total) cheat_selected++;
+    menu_draw_and_repeat(&cheat_button_age_y);
+}
+
+static void wait_until_select_released(void) {
+    while (pad.Buttons & PSP_CTRL_SELECT) {
+        sceKernelDelayThread(10000);
+        sceCtrlPeekBufferPositive(&pad, 1);
+    }
 }
 
 static void toggle_selected_cheat(unsigned char flag_to_toggle, unsigned char flag_to_clear) {
@@ -223,8 +261,8 @@ void menu_input_cheats_tab(void) {
     if (cheat_delete_armed) {
         if (pad.Buttons & PSP_CTRL_CROSS) {
             cheat_delete_armed = 0;
-            menu_input_cheat_delete();
-        } else if (pad.Buttons & ~PSP_CTRL_SELECT) {
+            delete_marked_or_selected_cheats();
+        } else if (pad.Buttons & PLAYER_BUTTONS & ~PSP_CTRL_SELECT) {
             cheat_delete_armed = 0;
             menu_draw();
             menu_key_delay(KEY_TAP_DELAY_US);
@@ -244,10 +282,12 @@ void menu_input_cheats_tab(void) {
         open_ext_menu(EXT_EDIT_CHEAT, cheat[cheat_selected].block);
 
         menu_key_delay(KEY_TAP_DELAY_US);
+    } else if (pad.Buttons & PSP_CTRL_START) {
+        toggle_mark_and_move_down();
     } else if (pad.Buttons & PSP_CTRL_SELECT) {
         cheat_delete_armed = 1;
         menu_draw();
-        menu_key_delay(KEY_TAP_DELAY_US);
+        wait_until_select_released();
     }
 }
 
@@ -316,6 +356,7 @@ static void searcher_delete_search_files(void) {
     cheat_search = 0;
     cheat_selected = 0;
     search_result_counter = 0;
+    search_marks_clear();
     search_window_load(0);
 }
 
@@ -326,7 +367,7 @@ static void searcher_press_active_row(void) {
         open_ext_menu(EXT_DIFF_SEARCH, 0);
     } else if (cheat_selected == ACTIVE_SEARCH_RESULTS) {
         unsigned int first_result_cursor = (search_no && search_window_count) ? 3 : 0;
-        unsigned char results_menu = (search_no && (search_history[1].std_val != SEARCH_MODE_EXACT)) ? EXT_DIFF_SEARCH
+        unsigned char results_menu = (search_no && search_mode_compares_with_last_step(search_history[1].std_val)) ? EXT_DIFF_SEARCH
                                                                                                     : EXT_SEARCH;
         open_ext_menu(results_menu, first_result_cursor);
     } else if (cheat_selected == ACTIVE_SEARCH_RESET) {
@@ -401,8 +442,61 @@ static void browse_switch_hex_text_column(void) {
     }
 }
 
+typedef struct UndoEdit {
+    unsigned int address;
+    unsigned int value_before;
+    unsigned char size;
+} UndoEdit;
+
+static UndoEdit undo_list[UNDO_MAX];
+static unsigned int undo_count = 0;
+static unsigned int undo_next = 0;
+
+static void remember_value_before_edit(unsigned int address, unsigned char size) {
+    UndoEdit *e;
+
+    if (undo_count) {
+        UndoEdit *previous_edit = &undo_list[(undo_next + UNDO_MAX - 1) % UNDO_MAX];
+        // Holding up/down steps the same byte many times; undo should go back past all of them
+        if ((previous_edit->address == address) && (previous_edit->size == size)) return;
+    }
+    e = &undo_list[undo_next];
+    e->address = address;
+    e->size = size;
+    e->value_before = (size == 1) ? *((unsigned char *) address) : *((unsigned int *) address);
+    undo_next = (undo_next + 1) % UNDO_MAX;
+    if (undo_count < UNDO_MAX) undo_count++;
+}
+
+static void undo_last_edit(void) {
+    UndoEdit *e;
+
+    if (!undo_count) {
+        show_message(COLOR_HELP, "Nothing to undo");
+        return;
+    }
+    undo_next = (undo_next + UNDO_MAX - 1) % UNDO_MAX;
+    undo_count--;
+    e = &undo_list[undo_next];
+    if (e->size == 1) {
+        *((unsigned char *) e->address) = (unsigned char) e->value_before;
+    } else {
+        *((unsigned int *) e->address) = e->value_before;
+    }
+    flush_caches((void *) e->address, e->size);
+
+    menu_draw();
+    LINE_CLEAR(HELP_LINE);
+    pspDebugScreenSetTextColor(COLOR_WHITE);
+    snprintf(buffer, sizeof(buffer), "Undone: 0x%08X is back to 0x%0*X (%u more to undo)", e->address & ~UNCACHED,
+             e->size * 2, e->value_before, undo_count);
+    pspDebugScreenPuts(buffer);
+    sceKernelDelayThread(MESSAGE_DISPLAY_US / 3);
+}
+
 static void poke_byte(unsigned int address, int delta) {
     unsigned char *target = (unsigned char *) address;
+    remember_value_before_edit(address, 1);
     *target += delta;
     flush_caches(target, 1);
 }
@@ -435,6 +529,11 @@ static void browse_scroll_line(int direction) {
 void menu_input_browser_tab(void) {
     if (pad.Buttons & PSP_CTRL_SELECT) {
         copy_menu = 1;
+        menu_draw();
+        menu_key_delay(KEY_TAP_DELAY_US);
+    }
+    if (pad.Buttons & PSP_CTRL_START) {
+        undo_last_edit();
         menu_draw();
         menu_key_delay(KEY_TAP_DELAY_US);
     }
@@ -547,6 +646,7 @@ static void decode_edit_value(int direction) {
             break;
         case DECODE_COLUMN_VALUE: {
             unsigned int *word = (unsigned int *) (decode_address + (decode_y * WORD_SIZE));
+            remember_value_before_edit((unsigned int) word, WORD_SIZE);
             *word += (unsigned int) direction * hex_digit_weight(decode_x);
             flush_caches(word, WORD_SIZE);
             break;
@@ -558,6 +658,11 @@ static void decode_edit_value(int direction) {
 void menu_input_decoder_tab(void) {
     if (pad.Buttons & PSP_CTRL_SELECT) {
         copy_menu = 1;
+        menu_draw();
+        menu_key_delay(KEY_TAP_DELAY_US);
+    }
+    if (pad.Buttons & PSP_CTRL_START) {
+        undo_last_edit();
         menu_draw();
         menu_key_delay(KEY_TAP_DELAY_US);
     }
@@ -704,14 +809,86 @@ static void tools_add_pointer_as_cheat(void) {
     }
 }
 
+static unsigned int tools_list_count(void) {
+    return (tools_list == TOOLS_LIST_WRITERS) ? writer_count : ptr_count;
+}
+
+// Stores using the same struct offset as a pointer to the value are the "maybe" writers of a heap value
+static unsigned int pointer_offsets_into_struct(unsigned int *offsets, unsigned int max) {
+    unsigned int count = 0;
+    unsigned int i;
+    unsigned int j;
+
+    if (ptr_depth || !ptr_scanned) return 0;
+    for (i = 0; (i < ptr_count) && (count < max); i++) {
+        unsigned int offset = ptr_list[i].offset;
+        int seen = 0;
+        if (offset >= 0x8000) continue;
+        for (j = 0; j < count; j++) seen |= (offsets[j] == offset);
+        if (!seen) offsets[count++] = offset;
+    }
+    return count;
+}
+
+static void tools_find_writers(void) {
+    unsigned int offsets[TOOLS_WRITER_OFFSETS];
+    unsigned int offset_count = pointer_offsets_into_struct(offsets, TOOLS_WRITER_OFFSETS);
+
+    LINE_CLEAR(HELP_LINE);
+    pspDebugScreenSetTextColor(COLOR_HELP);
+    pspDebugScreenPuts("Reading the game's code...");
+    writer_scan(ptr_origin & ~UNCACHED, offsets, offset_count);
+    tools_list = TOOLS_LIST_WRITERS;
+
+    if (writer_count) {
+        snprintf(ptr_status, sizeof(ptr_status), "%u found. X on one adds a cheat that NOPs it", writer_found);
+        cheat_selected = TOOLS_ROWS;
+    } else if (!pointer_is_static(ptr_origin) && !offset_count) {
+        snprintf(ptr_status, sizeof(ptr_status), "None. Heap value: Scan for pointers first, then retry");
+    } else {
+        snprintf(ptr_status, sizeof(ptr_status), "No code found that writes there");
+    }
+}
+
+static void tools_add_cheat_that_nops_writer(unsigned int index) {
+    unsigned int pc = writer_list[index].pc;
+    if (cheat_new(NEW_CHEAT_SIZE_BYTES, pc - USER_MEM_BASE, 0)) {
+        snprintf((char *) cheat[cheat_total - 1].name, sizeof(cheat[0].name), "NOP 0x%08X", pc);
+        snprintf(ptr_status, sizeof(ptr_status), "Added '%s'. Turn it on to test it", (char *) cheat[cheat_total - 1].name);
+    } else {
+        snprintf(ptr_status, sizeof(ptr_status), "No room for more cheats");
+    }
+}
+
+static void tools_show_writer_in_decoder(unsigned int index) {
+    unsigned int pc = writer_list[index].pc | UNCACHED;
+    unsigned int rows_above = LAST_VISIBLE_ROW / 2;
+
+    decode_address = pc - (rows_above * WORD_SIZE);
+    clamp_decode_address();
+    decode_y = (pc - decode_address) / WORD_SIZE;
+    if (decode_y > LAST_VISIBLE_ROW) decode_y = LAST_VISIBLE_ROW;
+    decode_c = DECODE_COLUMN_VALUE;
+    decode_x = 0;
+    menu_clear_screen();
+    cheat_selected = 0;
+    tab_selected = TAB_DECODER;
+}
+
 static void tools_press_row(void) {
     ptr_status[0] = 0;
     if (cheat_selected == TOOLS_ROW_ADDRESS) {
         toggle_editing();
+    } else if (cheat_selected == TOOLS_ROW_FIND_WRITERS) {
+        tools_find_writers();
+    } else if ((cheat_selected >= TOOLS_ROWS) && (tools_list == TOOLS_LIST_WRITERS)) {
+        tools_add_cheat_that_nops_writer(cheat_selected - TOOLS_ROWS);
     } else if (cheat_selected == TOOLS_ROW_SCAN) {
+        tools_list = TOOLS_LIST_POINTERS;
         menu_draw();
         menu_tools_scan_done(pointer_scan());
     } else if (cheat_selected == TOOLS_ROW_RECHECK) {
+        tools_list = TOOLS_LIST_POINTERS;
         if (!ptr_scanned) {
             snprintf(ptr_status, sizeof(ptr_status), "Scan for pointers first");
         } else {
@@ -722,6 +899,7 @@ static void tools_press_row(void) {
     } else if (cheat_selected == TOOLS_ROW_ADD_ORIGIN_CHEAT) {
         tools_add_origin_as_cheat();
     } else if (cheat_selected == TOOLS_ROW_RESET) {
+        tools_list = TOOLS_LIST_POINTERS;
         pointer_reset();
         snprintf(ptr_status, sizeof(ptr_status), "Cleared. Back to level 1");
     } else if (cheat_selected >= TOOLS_ROWS) {
@@ -746,7 +924,7 @@ static void tools_find_what_points_here(void) {
 }
 
 void menu_input_tools_tab(void) {
-    unsigned int rows = TOOLS_ROWS + ptr_count;
+    unsigned int rows = TOOLS_ROWS + tools_list_count();
 
     if (pad.Buttons & PSP_CTRL_SELECT) {
         copy_menu = 1;
@@ -777,12 +955,161 @@ void menu_input_tools_tab(void) {
     if (pad.Buttons & PSP_CTRL_CROSS) {
         tools_press_row();
     } else if ((pad.Buttons & PSP_CTRL_TRIANGLE) && (cheat_selected >= TOOLS_ROWS)) {
+        if (tools_list == TOOLS_LIST_WRITERS) {
+            tools_show_writer_in_decoder(cheat_selected - TOOLS_ROWS);
+            menu_draw();
+            menu_key_delay(KEY_TAP_DELAY_US);
+            return;
+        }
         tools_find_what_points_here();
     }
 
     // A re-check can shrink the pointer list under the cursor
-    rows = TOOLS_ROWS + ptr_count;
+    rows = TOOLS_ROWS + tools_list_count();
     if (cheat_selected >= rows) cheat_selected = rows - 1;
+}
+
+static unsigned int watch_redrawn_at = 0;
+
+static unsigned int watch_size_bytes(unsigned char flags) {
+    switch (flags & FLAG_DWORD) {
+        case FLAG_BYTE:
+            return 1;
+        case FLAG_WORD:
+            return 2;
+    }
+    return 4;
+}
+
+static void watch_cycle_size_aligning_address(WatchEntry *w) {
+    switch (w->width_flags & FLAG_DWORD) {
+        case FLAG_BYTE:
+            w->width_flags = FLAG_WORD;
+            w->cached_address &= ~1u;
+            break;
+        case FLAG_WORD:
+            w->width_flags = FLAG_DWORD;
+            w->cached_address &= ~3u;
+            break;
+        default:
+            w->width_flags = FLAG_BYTE;
+            break;
+    }
+    watch_mark_unsaved();
+}
+
+static void watch_add_as_cheat(const WatchEntry *w) {
+    unsigned int size = watch_size_bytes(w->width_flags);
+    unsigned int value = (size == 1) ? *((volatile unsigned char *) w->cached_address)
+                                     : ((size == 2) ? *((volatile unsigned short *) w->cached_address)
+                                                    : *((volatile unsigned int *) w->cached_address));
+    if (!cheat_new((unsigned char) size, w->cached_address - USER_MEM_BASE, value)) {
+        show_message(COLOR_ERROR, "No room for more cheats");
+        return;
+    }
+    if (w->name[0]) snprintf((char *) cheat[cheat_total - 1].name, sizeof(cheat[0].name), "%s", w->name);
+    LINE_CLEAR(HELP_LINE);
+    pspDebugScreenSetTextColor(COLOR_WHITE);
+    snprintf(buffer, sizeof(buffer), "Added '%s' to the Cheats List", (char *) cheat[cheat_total - 1].name);
+    pspDebugScreenPuts(buffer);
+    sceKernelDelayThread(MESSAGE_DISPLAY_US / 2);
+}
+
+static void watch_trim_name(WatchEntry *w) {
+    int end = (int) strlen(w->name);
+    while ((end > 0) && (w->name[end - 1] == ' ')) w->name[--end] = 0;
+}
+
+static void watch_handle_rename_buttons(WatchEntry *w) {
+    unsigned char *letter;
+
+    if (pad.Buttons & PSP_CTRL_CROSS) {
+        toggle_editing();
+        watch_trim_name(w);
+        watch_mark_unsaved();
+        menu_draw();
+        menu_key_delay(KEY_TAP_DELAY_US);
+        return;
+    }
+    if (pad.Buttons & PSP_CTRL_LEFT) {
+        if (ext_selected[2] > 0) ext_selected[2]--;
+        menu_draw_and_repeat(&cheat_button_age_x);
+    } else if (pad.Buttons & PSP_CTRL_RIGHT) {
+        if ((ext_selected[2] < WATCH_NAME_MAX - 1) && w->name[ext_selected[2]]) ext_selected[2]++;
+        if (!w->name[ext_selected[2]]) {
+            w->name[ext_selected[2]] = ' ';
+            w->name[ext_selected[2] + 1] = 0;
+        }
+        menu_draw_and_repeat(&cheat_button_age_x);
+    } else {
+        cheat_button_age_x = 0;
+    }
+
+    letter = (unsigned char *) &w->name[ext_selected[2]];
+    if (pad.Buttons & PSP_CTRL_UP) {
+        *letter = next_search_char(*letter);
+        watch_mark_unsaved();
+        menu_draw_and_repeat(&cheat_button_age_y);
+    } else if (pad.Buttons & PSP_CTRL_DOWN) {
+        *letter = previous_search_char(*letter);
+        watch_mark_unsaved();
+        menu_draw_and_repeat(&cheat_button_age_y);
+    } else {
+        cheat_button_age_y = 0;
+    }
+}
+
+static void watch_redraw_values_while_idle(void) {
+    unsigned int now = sceKernelGetSystemTimeLow();
+    if (pad.Buttons & PLAYER_BUTTONS) return;
+    if ((now - watch_redrawn_at) < WATCH_REDRAW_US) return;
+    watch_redrawn_at = now;
+    menu_draw();
+}
+
+void menu_input_watch_tab(void) {
+    WatchEntry *w;
+
+    if (pad.Buttons & PSP_CTRL_SELECT) {
+        copy_menu = 1;
+        menu_draw();
+        menu_key_delay(KEY_TAP_DELAY_US);
+        return;
+    }
+    if (!watch_count) return;
+    if (cheat_selected >= watch_count) cheat_selected = watch_count - 1;
+    w = &watch_list[cheat_selected];
+
+    if (is_editing()) {
+        watch_handle_rename_buttons(w);
+        return;
+    }
+
+    navigate_rows(watch_count - 1);
+
+    if (pad.Buttons & PSP_CTRL_CROSS) {
+        toggle_editing();
+        ext_selected[2] = 0;
+        if (!w->name[0]) snprintf(w->name, sizeof(w->name), "A");
+        menu_draw();
+        menu_key_delay(KEY_TAP_DELAY_US);
+    } else if (pad.Buttons & PSP_CTRL_SQUARE) {
+        watch_cycle_size_aligning_address(w);
+        menu_draw();
+        menu_key_delay(KEY_TAP_DELAY_US);
+    } else if (pad.Buttons & PSP_CTRL_TRIANGLE) {
+        watch_remove(cheat_selected);
+        if ((cheat_selected >= watch_count) && (cheat_selected > 0)) cheat_selected--;
+        menu_clear_screen();
+        menu_draw();
+        menu_key_delay(KEY_TAP_DELAY_US);
+    } else if (pad.Buttons & PSP_CTRL_START) {
+        watch_add_as_cheat(w);
+        menu_draw();
+        menu_key_delay(KEY_TAP_DELAY_US);
+    } else {
+        watch_redraw_values_while_idle();
+    }
 }
 
 static void settings_toggle_game_pause(void) {
@@ -916,6 +1243,30 @@ static void settings_toggle_usb(void) {
     }
 }
 
+static void settings_import_cwcheat(void) {
+    unsigned int added;
+    unsigned int skipped;
+    enum CwcheatImportResult result;
+    char note[68];
+
+    LINE_CLEAR(HELP_LINE);
+    pspDebugScreenSetTextColor(COLOR_HELP);
+    pspDebugScreenPuts("Reading cheat.db...");
+    result = cwcheat_import(&added, &skipped);
+
+    menu_draw();
+    if (result == CWCHEAT_NO_DATABASE) {
+        show_message(COLOR_ERROR, "No cheat.db in ms0:/seplugins/cheatER/ or ms0:/seplugins/cwcheat/");
+    } else if (result == CWCHEAT_GAME_NOT_IN_DATABASE) {
+        snprintf(note, sizeof(note), "%s isn't in cheat.db", (char *) game_id);
+        show_message(COLOR_ERROR, note);
+    } else {
+        snprintf(note, sizeof(note), "Added %u codes, skipped %u. Save cheats to keep them", added, skipped);
+        show_message(COLOR_WHITE, note);
+    }
+    menu_draw();
+}
+
 static void settings_press_row(void) {
     if (cheat_selected == SETTING_PAUSE_GAME) {
         settings_toggle_game_pause();
@@ -946,6 +1297,8 @@ static void settings_press_row(void) {
         cheat_reload();
         cheat_selected = 0;
         menu_draw();
+    } else if (cheat_selected == SETTING_IMPORT_CWCHEAT) {
+        settings_import_cwcheat();
     }
     menu_key_delay(KEY_TAP_DELAY_US);
 }
